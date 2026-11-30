@@ -1,4 +1,5 @@
-import Foundation
+import AppKit
+import Network
 import os
 
 private let fpLog = Logger(subsystem: "app.olaz", category: "fingerprint")
@@ -15,7 +16,11 @@ private let fpLog = Logger(subsystem: "app.olaz", category: "fingerprint")
 /// fingerprint would be exactly what this class exists to avoid.
 @MainActor
 final class FingerprintProxy {
-    static let shared = FingerprintProxy()
+    static let shared: FingerprintProxy = {
+        let proxy = FingerprintProxy()
+        proxy.observeNetwork()
+        return proxy
+    }()
 
     struct Request {
         var method = "GET"
@@ -213,7 +218,7 @@ final class FingerprintProxy {
     private func connectionEnded(_ ended: Connection?, _ process: Process, stderrTail: [String]) {
         // Without its connection a helper is of no use. One that stopped answering does not exit by itself.
         if process.isRunning { process.terminate() }
-        // Already stopped, or still starting (`start` reports that).
+        // Already replaced (`restart`), stopped, or still starting (`start` reports that).
         guard case .ready(let current) = state, current === ended else { return }
         let status = process.isRunning ? "running" : "\(process.terminationStatus)" // raises while running
         fpLog.error("fingerprint helper exited (status \(status, privacy: .public)) \(stderrTail.joined(separator: " | "), privacy: .public)")
@@ -227,6 +232,78 @@ final class FingerprintProxy {
         let handlers = webSocketHandlers.values
         webSocketHandlers.removeAll()
         for handler in handlers { handler(.error(reason)) }
+    }
+
+    // MARK: Wake and path change
+
+    /// Which network reports mean that the connections made before are suspect.
+    struct PathTrigger {
+        private var last: String??
+
+        /// `path` describes a usable path, nil means there is none. The first report is where we are. Coming back
+        /// counts even when the path looks the same: the other end may have dropped us meanwhile.
+        mutating func report(_ path: String?) -> Bool {
+            defer { last = .some(path) }
+            guard let last else { return false }
+            return path != nil && path != last
+        }
+    }
+
+    private var pathTrigger = PathTrigger()
+    private var pathMonitor: NWPathMonitor?
+    private var wakeObserver: NSObjectProtocol?
+    private var cooldown: Task<Void, Never>?
+    private var changedDuringCooldown = false
+    var restartInterval: Duration = .seconds(2)
+
+    func observeNetwork() {
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.networkChanged() }
+        }
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            let usable = path.status == .satisfied
+                ? (path.availableInterfaces.map(\.name) + path.gateways.map { "\($0)" }).joined(separator: " ") : nil
+            MainActor.assumeIsolated {
+                guard let self, self.pathTrigger.report(usable) else { return }
+                self.networkChanged()
+            }
+        }
+        monitor.start(queue: .main)
+        pathMonitor = monitor
+    }
+
+    /// Restarts at once, so that the next request is already safe, then at most once per interval: a wake or a switch
+    /// comes as a burst of reports.
+    func networkChanged() {
+        guard cooldown == nil else {
+            changedDuringCooldown = true
+            return
+        }
+        restart()
+        cooldown = Task { [weak self, restartInterval] in
+            try? await Task.sleep(for: restartInterval)
+            guard let self else { return }
+            cooldown = nil
+            if changedDuringCooldown {
+                changedDuringCooldown = false
+                networkChanged()
+            }
+        }
+    }
+
+    /// Replaces the helper and, with it, every upstream connection: HTTP/2 connections to a dead path look alive until
+    /// TCP gives up, and probing them with PINGs would change the fingerprint. What is in flight fails, like Chromium's
+    /// ERR_NETWORK_CHANGED, and is not retried here. The next request starts the new helper.
+    func restart() {
+        guard case .ready(let connection) = state else { return }
+        fpLog.notice("fingerprint helper restarts: the network changed")
+        state = .idle
+        process?.terminate()
+        process = nil
+        connection.close(failing: .requestFailed("network changed", status: 0))
+        failSockets("network changed")
     }
 
     private func sweepStaleSockets(in directory: URL) {
@@ -257,12 +334,13 @@ final class FingerprintProxy {
     /// A complete (non-streaming) request. Throws `.unavailable`/`.connectionLost` when the
     /// helper cannot serve it (fall back), `.requestFailed` when the upstream failed (do not).
     func perform(_ request: Request) async throws -> Response {
-        let connection = try await liveConnection()
         let id = UUID().uuidString
-        return try await withTaskCancellationHandler {
-            try await connection.perform(request, id: id)
-        } onCancel: {
-            connection.cancel(id)
+        return try await onLiveConnection { connection in
+            try await withTaskCancellationHandler {
+                try await connection.perform(request, id: id)
+            } onCancel: {
+                connection.cancel(id)
+            }
         }
     }
 
@@ -272,8 +350,18 @@ final class FingerprintProxy {
     func stream(_ request: Request) async throws -> StreamStart {
         var streaming = request
         streaming.stream = true
+        return try await onLiveConnection { [streaming] in try await $0.stream(streaming, id: UUID().uuidString) }
+    }
+
+    /// `.unavailable` from a connection that has closed means that nothing was sent: after a restart the new helper
+    /// takes the request.
+    private func onLiveConnection<T>(_ body: (Connection) async throws -> T) async throws -> T {
         let connection = try await liveConnection()
-        return try await connection.stream(streaming, id: UUID().uuidString)
+        do {
+            return try await body(connection)
+        } catch Error.unavailable where connection.isClosed {
+            return try await body(try await liveConnection())
+        }
     }
 
     private func liveConnection() async throws -> Connection {
@@ -286,8 +374,9 @@ final class FingerprintProxy {
     // MARK: WebSockets
 
     func webSocketOpen(id: Int, url: URL, headers: [(String, String)], protocols: [String]) async throws -> String {
-        let connection = try await liveConnection()
-        return try await connection.webSocketOpen(session: "w\(id)", url: url, headers: headers, protocols: protocols)
+        try await onLiveConnection {
+            try await $0.webSocketOpen(session: "w\(id)", url: url, headers: headers, protocols: protocols)
+        }
     }
 
     func webSocketSend(id: Int, text: String) {

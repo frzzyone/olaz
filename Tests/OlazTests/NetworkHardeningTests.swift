@@ -247,6 +247,117 @@ struct NetworkHardeningTests {
         try await Task.sleep(for: .seconds(2.5))
         #expect(await helper.proxy.ready(seconds: 5))
     }
+
+    @Test func descriptorsAreReturned() async throws {
+        func descriptors() -> Int { (0..<1024).count { fcntl(Int32($0), F_GETFD) >= 0 } }
+        let helper = try FakeHelper()
+        defer { helper.stop() }
+        #expect(await helper.proxy.ready(seconds: 5))
+        let before = descriptors()
+        for _ in 0..<6 {
+            helper.proxy.restart()
+            #expect(await helper.proxy.ready(seconds: 5))
+        }
+        #expect(await eventually { descriptors() <= before + 2 }, "\(before) → \(descriptors())")
+    }
+
+    // MARK: 3.6 Wake and path change
+
+    @Test func pathTrigger() {
+        func triggers(_ reports: [String?]) -> [Bool] {
+            var trigger = FingerprintProxy.PathTrigger()
+            return reports.map { trigger.report($0) }
+        }
+        // The first report is where we are. Coming back counts even unchanged: the old connections may be gone.
+        let seen = triggers(["wifi", "wifi", "ethernet", nil, nil, "ethernet", "ethernet"])
+        #expect(seen == [false, false, true, false, false, true, false])
+        let fromOffline = triggers([nil, "wifi"])
+        #expect(fromOffline == [false, true])
+    }
+
+    @Test func wakeRestartsTheHelper() async throws {
+        let helper = try FakeHelper()
+        defer { helper.stop() }
+        helper.proxy.observeNetwork()
+        #expect(await helper.proxy.ready(seconds: 5))
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(helper.proxy.isReady, "the first path report is not a change")
+        NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.didWakeNotification, object: nil)
+        #expect(await eventually { !helper.proxy.isReady })
+        #expect(await helper.proxy.ready(seconds: 5))
+        #expect(helper.logged("START").count == 2)
+    }
+
+    @Test func networkChangesAreDebounced() async throws {
+        let helper = try FakeHelper()
+        defer { helper.stop() }
+        helper.proxy.restartInterval = .milliseconds(600)
+        helper.proxy.networkChanged()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(helper.logged("START").isEmpty, "nothing runs: nothing to restart")
+        #expect(await helper.proxy.ready(seconds: 5))
+        try await Task.sleep(for: .milliseconds(600))
+        for _ in 0..<10 {
+            helper.proxy.networkChanged()
+            _ = await helper.proxy.ready(seconds: 5)
+        }
+        try await Task.sleep(for: .milliseconds(1500))
+        _ = await helper.proxy.ready(seconds: 5)
+        // One at once, so that the next request is safe, and one for everything that came right after.
+        #expect(helper.logged("START").count == 3)
+    }
+
+    @Test func networkChangeFailsWhatIsInFlightOnce() async throws {
+        let server = try await CountingServer()
+        let helper = try FakeHelper("""
+            if ($cmd eq 'REQ' && $rest =~ /next/) { out("RES $id {\\"status\\":204}\\n") }
+            if ($cmd eq 'WSOPEN') { out("WSOPENED $id {}\\n") }
+            """)
+        defer { helper.stop() }
+        let network = NetworkProxy(userAgent: "t")
+        network.fingerprint = helper.proxy
+        let base = "http://127.0.0.1:\(server.port)/"
+        _ = try await helper.proxy.webSocketOpen(id: 9, url: URL(string: "ws://127.0.0.1:1/")!, headers: [], protocols: [])
+        var closed = 0
+        helper.proxy.setWebSocketHandler(id: 9) { if case .error = $0 { closed += 1 } }
+        let results = Results()
+        for method in ["POST", "GET"] {
+            Task { results.add(method, await network.performHTTP(["method": method, "url": base + "held"])["error"] as? String) }
+        }
+        #expect(await eventually { helper.logged("REQ").count == 2 })
+        helper.proxy.networkChanged()
+        #expect(await eventually { results.all.count == 2 })
+        #expect(results.all.values.allSatisfy { $0 != nil })
+        #expect(closed == 1)
+        let next = await network.performHTTP(["method": "GET", "url": base + "next"])
+        #expect(next["status"] as? Int == 204)
+        #expect(helper.logged("START").count == 2)
+        #expect(helper.logged("REQ").count == 3)
+        #expect(server.requests.isEmpty, "replayed on the other stack: \(server.requests)")
+    }
+
+    /// A request still being encoded when the helper is replaced was not sent: it goes to the new one, rather than
+    /// to the other stack, whose hello differs.
+    @Test func unsentRequestMovesToTheNewHelper() async throws {
+        let helper = try FakeHelper(#"if ($cmd eq 'REQ') { out("RES $id {\"status\":204}\n") }"#)
+        defer { helper.stop() }
+        #expect(await helper.proxy.ready(seconds: 5))
+        var request = FingerprintProxy.Request(url: URL(string: "http://127.0.0.1:1/")!)
+        request.method = "POST"
+        request.body = Data(count: 48 << 20)
+        let sending = Task { [request] in try await helper.proxy.perform(request) }
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(helper.logged("REQ").isEmpty, "too late to prove anything")
+        helper.proxy.restart()
+        #expect(try await sending.value.head.status == 204)
+        #expect(helper.logged("START").count == 2)
+        #expect(helper.logged("REQ").count == 1)
+    }
+
+    @MainActor final class Results {
+        var all: [String: String?] = [:]
+        func add(_ key: String, _ value: String?) { all[key] = .some(value) }
+    }
 }
 
 /// 3.5: sockets belong to the page that opened them. A real web view, so WebKit decides when a page ends.
