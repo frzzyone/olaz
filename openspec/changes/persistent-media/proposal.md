@@ -6,12 +6,12 @@ Olaz has no permanent place for media. What the user views may be only in a size
 
 ## What Changes
 
-- One media folder, by default `~/Documents/Zalo`, with readable chat and month names. Off until the user turns it on.
+- One media folder with readable chat and month names, which the user chooses and can change at any time. Suggested: `Zalo` in Google Drive when it is installed, else `~/Documents/Zalo`. Off until the user turns it on.
 - Every photo, video, voice message and file that arrives, is sent or is opened is kept there.
 - What Zalo's client did not download, or the Mac missed while Olaz was closed, is fetched while it still exists.
 - Kept media is shown in its chat from this folder (`local-media`).
 - Media already linked (rescued from the phone) can be brought into the folder.
-- The folder is only added to. It can sit in, or be synced by, Google Drive, Nextcloud or a backup.
+- The folder is only added to. It can sit in Google Drive, Nextcloud, iCloud Drive or on another disk; their own apps do the uploading.
 - Replaces the proposed change `media-archive`, which is dropped.
 
 ## Capabilities

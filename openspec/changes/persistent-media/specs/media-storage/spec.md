@@ -13,9 +13,9 @@ Nothing SHALL be kept until the user turns it on, after being told where copies 
 - **WHEN** the user has not turned it on
 - **THEN** no folder is created and nothing is fetched for it
 
-#### Scenario: Folder in iCloud Drive
-- **WHEN** the chosen folder is synced by iCloud Drive
-- **THEN** the user is told before turning it on that iCloud gets the files
+#### Scenario: Cloud folder
+- **WHEN** the chosen folder belongs to Google Drive, iCloud Drive or another cloud app
+- **THEN** the user is told before turning it on that this service gets the files
 
 #### Scenario: Turned off
 - **WHEN** the user turns it off
@@ -146,6 +146,36 @@ When the folder is missing, is another folder, or cannot be written, or free spa
 #### Scenario: Offloaded
 - **WHEN** a cloud app has removed the local data of a kept file
 - **THEN** it still counts as kept, and is not fetched again
+
+### Requirement: The folder is chosen and can be changed
+The user SHALL choose the folder when turning this on, and SHALL be able to change it at any time without losing media or its place in the chats.
+
+#### Scenario: Suggestion
+- **WHEN** the user turns it on and Google Drive is installed
+- **THEN** a folder in Google Drive is suggested, and any other can be chosen
+
+#### Scenario: Changed to another folder
+- **WHEN** the user chooses an empty folder and confirms
+- **THEN** all kept media is copied there and then shown from there, and the old folder is left as it is
+
+#### Scenario: Change interrupted
+- **WHEN** the copy stops, fails or is cancelled
+- **THEN** the old folder stays in use, and starting again continues without duplicates
+
+#### Scenario: Not enough space
+- **WHEN** the new place has too little space
+- **THEN** the change is refused before anything is copied
+
+### Requirement: Streamed cloud files work
+Kept media whose data the cloud app has removed from the Mac SHALL still count as kept, and SHALL be shown when the cloud app provides it.
+
+#### Scenario: Shown again
+- **WHEN** the user opens a chat with such a file and the cloud app is online
+- **THEN** it is shown, and the app stays responsive meanwhile
+
+#### Scenario: Cloud not available
+- **WHEN** the cloud app does not provide it in time
+- **THEN** the official client is asked, and the kept file is untouched
 
 ### Requirement: The folder can be moved
 The user SHALL be able to point Olaz at the folder's new place, and kept media SHALL be shown from there.

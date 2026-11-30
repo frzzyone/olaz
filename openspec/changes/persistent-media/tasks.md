@@ -10,8 +10,11 @@ Each test must be seen failing first. Writing, names, hidden chats and accounts 
 
 - [ ] 2.1 Names and directories. Verify: table tests (separators, `..`, control characters, Unicode forms, case, length, equal names, renamed chat)
 - [ ] 2.2 Writer. Verify: tests with links at each level, taken names, a kill between steps, a full disk and another volume
-- [ ] 2.3 Marker and folder states (missing, other, read-only, moved, offloaded, low space). Verify: tests, and that no folder is ever created in place of a missing one
+- [ ] 2.3 Marker and folder states (missing, other, read-only, refused, moved, offloaded, low space). Verify: tests, and that no folder is ever created in place of a missing one
 - [ ] 2.4 Index format 2, reading format 1. Verify: migration test both ways, accounts, and the `local-media` tests unchanged
+
+- [ ] 2.5 Changing the folder. Verify: tests for interruption, cancel, too little space, a folder with the right and with another marker, and that the old folder is unchanged
+- [ ] 2.6 Streamed files: reading with a time limit, off the main thread, never to check. Verify: tests with a file that blocks on reading
 
 ## 3. Sources
 
@@ -29,7 +32,7 @@ Each test must be seen failing first. Writing, names, hidden chats and accounts 
 
 ## 5. Interface
 
-- [ ] 5.1 Settings tab: explanation, folder, on/off, counts, retry, choose a moved folder. Verify: state tests, and labels on every control
+- [ ] 5.1 Settings tab: explanation, folder with suggestion and change, on/off, counts, retry, choose a moved folder. Verify: state tests, and labels on every control
 - [ ] 5.2 Bringing in rescued media, with progress and counts. Verify: tests for interruption, duplicates and unlinked files
 - [ ] 5.3 Log privacy and README. Verify: log test with marked names; review against the spec
 
@@ -37,5 +40,5 @@ Each test must be seen failing first. Writing, names, hidden chats and accounts 
 
 - [ ] 6.1 Full suite, CI and an independent review of writing, names and hidden chats. Verify: findings resolved or listed
 - [ ] 6.2 (manual) One day: photo, album, video, voice, document, own sends, a recall and a deletion, closed for a while. Verify: files open, show in the chat, and the counts add up
-- [ ] 6.3 (manual) Bring in the rescued media, then move the folder into Google Drive. Verify: everything still shows
+- [ ] 6.3 (manual) Google Drive, streamed and mirrored: bring in the rescued media, let Drive remove local data, quit Drive, then change the folder and change it back. Verify: everything still shows, no duplicates
 - [ ] 6.4 (manual) One week. Verify: no warning from Zalo; pacing reviewed
