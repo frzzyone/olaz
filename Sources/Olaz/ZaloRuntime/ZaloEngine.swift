@@ -92,7 +92,8 @@ final class ZaloEngine {
             },
             isBusy: { [weak self] in
                 guard let self else { return true }
-                return self.isInCall || self.transfer?.phase == .waitingForPhone || self.transfer?.phase == .transferring
+                // Not `isInCall`: that counts the call helper, which runs from the start.
+                return self.call.busy || self.call.incoming != nil || self.transfer?.phase == .waitingForPhone || self.transfer?.phase == .transferring
             },
             fetch: { [weak self] item in await self?.fetchMedia(item) ?? .notWorking })
     }

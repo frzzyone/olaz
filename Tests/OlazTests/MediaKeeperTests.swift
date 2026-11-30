@@ -1186,6 +1186,27 @@ private final class Scene {
         #expect(w.asked == ["1"] && w.s.keeper.counts == .init(kept: 1))
     }
 
+    /// What the app itself calls busy. Zalo's call helper runs from the start, call or not.
+    @Test func theRunningCallHelperIsNotACall() {
+        let engine = ZaloEngine()
+        func busy() -> Bool { engine.mediaKeeper.surroundings.isBusy() }
+        #expect(!busy())
+        engine.call.nativeRunning = true
+        #expect(!busy(), "seen live: fetching never started")
+        engine.call.busy = true
+        #expect(busy())
+        engine.call.busy = false
+        engine.call.incoming = .init(name: "An", avatar: nil, group: false)
+        #expect(busy())
+        engine.call.incoming = nil
+        for phase in [MessageTransferState.Phase.waitingForPhone, .transferring] {
+            engine.transfer = MessageTransferState(phase: phase, syncedConversations: 0)
+            #expect(busy())
+        }
+        engine.transfer = MessageTransferState(phase: .finished, syncedConversations: 0)
+        #expect(!busy())
+    }
+
     @Test func answersOfTheAdapter() {
         func fetched(_ json: [String: Any]?) -> MediaKeeper.Fetched { MediaKeeper.Fetched(json: json) }
         #expect(fetched(["state": "ok", "path": "/a/b"]) == .file(URL(fileURLWithPath: "/a/b"), name: nil))
