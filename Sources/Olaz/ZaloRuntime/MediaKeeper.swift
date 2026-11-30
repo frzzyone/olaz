@@ -5,8 +5,28 @@ import Foundation
 @MainActor
 @Observable
 final class MediaKeeper {
-    enum Pause: String { case folderMissing, otherFolder, refused, noSpace, hiddenUnknown, unreadable, damaged }
+    enum Pause: String { case folderMissing, otherFolder, refused, noSpace, hiddenUnknown, unreadable, damaged, noDownloader }
     enum Status: Equatable { case off, idle, working, paused(Pause) }
+    /// What asking Zalo's client for an item came to.
+    enum Fetched: Equatable, Sendable {
+        case file(URL, name: String?), expired, offline, pushedBack(String), notWorking, unavailable(String)
+
+        /// The answer of `resolveMedia` / `mediaLink`. A reason goes to the log, so only known ones pass.
+        init(json: [String: Any]?) {
+            guard let json, let state = json["state"] as? String else { self = .notWorking; return }
+            let raw = json["reason"] as? String ?? ""
+            let known = ["message", "kind", "no-source", "no-path", "pcloud", "timeout", "error", "gone", "dns", "e2ee", "other"].contains(raw)
+                || (raw.hasPrefix("http-") && raw.count == 8 && raw.dropFirst(5).allSatisfy { $0.isASCII && $0.isNumber })
+            switch (state, raw) {
+            case ("ok", _): self = (json["path"] as? String).flatMap { $0.hasPrefix("/") ? .file(URL(fileURLWithPath: $0), name: nil) : nil } ?? .unavailable("no-path")
+            case ("expired", _): self = .expired
+            case (_, "offline"): self = .offline
+            case (_, "modules"), (_, "not-ready"): self = .notWorking
+            case (_, "http-401"), (_, "http-403"), (_, "http-429"): self = .pushedBack(raw)
+            default: self = .unavailable(known ? raw : "other")
+            }
+        }
+    }
     /// Copying many files: rescued ones into the folder, or the folder's to another one.
     struct Copy: Equatable { var done = 0, total = 0, failed = 0, unlinked = 0 }
     enum CopyProblem: Equatable { case missing, notOurs, notEmpty, noSpace, refused, incomplete }
@@ -17,6 +37,11 @@ final class MediaKeeper {
         var isHidden: (String) -> Bool?
         var chatName: (String) -> String?
         var data: URL = ZaloPlatform.defaultUserData
+        /// A call or a phone sync runs.
+        var isBusy: () -> Bool = { false }
+        var fetch: (MediaItem) async -> Fetched = { _ in .notWorking }
+        var now: () -> Date = { .now }
+        var sleep: (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) }
     }
 
     private(set) var status = Status.off
@@ -29,6 +54,8 @@ final class MediaKeeper {
     var isOn: Bool { store?.isOn ?? false }
 
     nonisolated static let shelf: TimeInterval = 14 * 86400
+    /// Guesses until seen live: Zalo's client gets this long to download an item itself; pauses between fetches; fetches a day.
+    static let grace: TimeInterval = 300, pauses = 3.0...8.0, dailyLimit = 300
 
     @ObservationIgnored private let localMedia: LocalMedia
     @ObservationIgnored private let directory: URL
@@ -190,18 +217,18 @@ final class MediaKeeper {
         status = .working
         defer { if session == self.session, status == .working { status = .idle } }
 
-        let began = Date.now, changed = lastListed.map { $0.addingTimeInterval(-120) }
+        let now = surroundings.now(), began = Date.now, changed = lastListed.map { $0.addingTimeInterval(-120) }
         let data = surroundings.data
         let messages = data.appendingPathComponent("sqlite/_production/\(account)/Core/Message", isDirectory: true)
         let resource = data.appendingPathComponent("ZaloPC/\(account)/ZaloDownloads/resource", isDirectory: true)
         let found = await Task.detached {
-            (try? ZaloMedia.list(messages: messages, since: began.addingTimeInterval(-Self.shelf), changedSince: changed, account: account),
+            (try? ZaloMedia.list(messages: messages, since: now.addingTimeInterval(-Self.shelf), changedSince: changed, account: account),
              ZaloMedia.downloads(resource))
         }.value
         guard current() else { return }
         guard let listed = found.0 else { status = .paused(.unreadable); log("cannot list"); return }
         lastListed = began
-        store.add(listed.filter { allowed($0.conv) })
+        store.add(listed.filter { allowed($0.conv) }, now: now)
 
         for (item, _, _) in store.waiting() {
             guard current() else { return }
@@ -214,12 +241,63 @@ final class MediaKeeper {
                 switch error as? MediaFolder.Failure {
                 case .missing, .refused, .noSpace, .notOurs: pause(error); return
                 default:
-                    store.mark(item, failed: Self.code(error))
+                    store.mark(item, failed: Self.code(error), now: surroundings.now())
                     log("\(item.kind.rawValue) failed \(Self.code(error))")
                 }
             }
         }
+        await fetchMissing(in: folder, store: store, session: session, current)
         if session == self.session { counts = store.counts() }
+    }
+
+    /// Asks Zalo's client for what it did not download itself: one item at a time, with pauses, and not when anything else
+    /// needs the connection or the folder.
+    private func fetchMissing(in folder: MediaFolder, store: KeptMedia, session: UUID, _ current: () -> Bool) async {
+        var first = true
+        for item in store.due(now: surroundings.now(), grace: Self.grace) {
+            func may() -> Bool {
+                current() && copying == nil && !surroundings.isBusy() && surroundings.now() >= store.pausedUntil
+                    && store.fetches(now: surroundings.now()) < Self.dailyLimit
+            }
+            guard may() else { return }
+            guard allowed(item.conv) else { continue }
+            if !first {
+                await surroundings.sleep(.random(in: Self.pauses))
+                guard may() else { return }
+                guard allowed(item.conv) else { continue }
+            }
+            first = false
+            store.countFetch(now: surroundings.now())
+            let answer = await surroundings.fetch(item)
+            guard current() else { return }
+            switch answer {
+            case .file(let file, let name):
+                store.fetchWorked()
+                do {
+                    if let kept = try await keep(item, file, in: folder, store: store, session: session, document: name) { show([(item, kept)]) }
+                } catch {
+                    guard current() else { return }
+                    if Self.problem(error) != nil { pause(error); return }
+                    store.mark(item, failed: Self.code(error), now: surroundings.now())
+                    log("fetched \(item.kind.rawValue) failed \(Self.code(error))")
+                }
+            case .expired:
+                store.mark(item, expired: "expired")
+                log("fetch \(item.kind.rawValue) expired")
+            case .offline: return
+            case .notWorking:
+                status = .paused(.noDownloader)
+                log("no downloader")
+                return
+            case .pushedBack(let reason):
+                store.pushedBack(now: surroundings.now())
+                log("fetch \(item.kind.rawValue) \(reason): pausing")
+                return
+            case .unavailable(let reason):
+                store.mark(item, failed: reason, now: surroundings.now())
+                log("fetch \(item.kind.rawValue) \(reason)")
+            }
+        }
     }
 
     /// Media the user opened, whatever its age: `file` is the copy it was opened from.

@@ -89,7 +89,12 @@ final class ZaloEngine {
             chatName: { [weak self] id in
                 guard let self else { return nil }
                 return self.conversationIndex[id]?.displayName ?? self.contacts.friends.first { $0.id == id }?.name ?? self.contacts.groups.first { $0.id == id }?.name
-            })
+            },
+            isBusy: { [weak self] in
+                guard let self else { return true }
+                return self.isInCall || self.transfer?.phase == .waitingForPhone || self.transfer?.phase == .transferring
+            },
+            fetch: { [weak self] item in await self?.fetchMedia(item) ?? .notWorking })
     }
 
     /// Why the session ended, shown on the login screen (e.g. kicked by another PC login).

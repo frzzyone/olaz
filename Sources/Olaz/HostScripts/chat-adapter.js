@@ -1218,8 +1218,8 @@
     if (!(await ready())) return done('unavailable', { reason: 'not-ready' });
     const mods = videoModules();
     if (!mods) return done('unavailable', { reason: 'modules' });
-    const msg = findMessage(convId, msgId) || storeMessage(convId, msgId);
-    if (!msg || !msg.message || Number(msg.msgType) !== MSG.VIDEO) return done('unavailable', { reason: 'message' });
+    const msg = await mediaMessage(convId, msgId);
+    if (!msg || !msg.message || Number(msg.msgType) !== MSG.VIDEO) return done('unavailable', { reason: msg || findMessageCache() ? 'message' : 'modules' });
     if (mods.pcloudError && safe(() => !!mods.pcloudError(msg), false)) return done('unavailable', { reason: 'pcloud' });
     try {
       const b = mods.entry;
@@ -1237,6 +1237,43 @@
       return done('unavailable', { reason: cls });
     }
   };
+  // A message of a chat that is not loaded (keeping media): the official message cache, which reads the message store and
+  // leaves out deleted messages (`getMessageAsync(msgId, convId)`). Nothing is opened or marked as seen.
+  let messageCache = null;
+  const findMessageCache = () => {
+    if (messageCache || !window.__zaloRequire || typeof window.__zaloEachExport !== 'function') return messageCache;
+    window.__zaloEachExport(window.__zaloRequire, (ex) => {
+      if (messageCache || !real(ex)) return;
+      for (const k of ['a', 'b', 'c', 'default']) {
+        const v = safe(() => ex[k], null);
+        if (real(v) && typeof v.getMessageAsync === 'function' && typeof v.getMappedMessagesByConvIdAsync === 'function') { messageCache = v; return; }
+      }
+    });
+    return messageCache;
+  };
+  const storedMessage = async (convId, msgId) => {
+    const cache = findMessageCache();
+    if (!cache) return null;
+    try {
+      const m = await cache.getMessageAsync(msgId, convId);
+      if (!m || String(m.toUid) !== convId || String(m.msgId) !== msgId) return null;
+      return typeof m.message === 'string' ? Object.assign({}, m, { message: parseJSON(m.message) || m.message }) : m;
+    } catch (e) { diag('storedMessage ' + scrubErr(e)); return null; }
+  };
+  const mediaMessage = async (convId, msgId) => findMessage(convId, msgId) || storeMessage(convId, msgId) || await storedMessage(convId, msgId);
+  // {state:'ok', url, name} of a file or voice message: Olaz downloads those itself, as when the user opens them.
+  const mediaLink = async (convId, msgId) => {
+    convId = String(convId); msgId = String(msgId);
+    if (!(await ready())) return { state: 'unavailable', reason: 'not-ready' };
+    const msg = findMessage(convId, msgId) || await storedMessage(convId, msgId);
+    if (!msg) return { state: 'unavailable', reason: findMessageCache() ? 'message' : 'modules' };
+    const e2ee = Number(msg.e2eeStatus) || 0;
+    if (e2ee >= 3000 && e2ee < 4000) return { state: 'unavailable', reason: 'e2ee' };
+    const row = safe(() => mapOne(msg, convId), null), kind = (row && row.kind) || {};
+    if (kind.type !== 'file' && kind.type !== 'voice') return { state: 'unavailable', reason: 'kind' };
+    if (!kind.url) return { state: 'unavailable', reason: 'no-source' };
+    return { state: 'ok', url: String(kind.url), name: kind.type === 'file' ? String(kind.name || '') : '' };
+  };
   const mediaFlights = new Map();
   const resolveMediaNow = async (convId, msgId, kind) => {
     const done = (state, extra) => Object.assign({ state }, extra || {});
@@ -1245,8 +1282,8 @@
     if (!(await ready())) return done('unavailable', { reason: 'not-ready' });
     const mods = mediaModules();
     if (!mods) return done('unavailable', { reason: 'modules' });
-    const msg = findMessage(convId, msgId) || storeMessage(convId, msgId);
-    if (!msg || !msg.message) return done('unavailable', { reason: 'message' });
+    const msg = await mediaMessage(convId, msgId);
+    if (!msg || !msg.message) return done('unavailable', { reason: msg || findMessageCache() ? 'message' : 'modules' });
     const loc = mods.locator;
     let cands = [];
     try {
@@ -1443,6 +1480,7 @@
     },
     // Photo / video-thumbnail whose CDN link failed: the official loader's outcome (see "media resolution").
     resolveMedia(convId, msgId, kind) { return resolveMedia(convId, msgId, kind); },
+    mediaLink(convId, msgId) { return mediaLink(convId, msgId); },
     async markRead(convId) {
       convId = String(convId);
       if (!(await ready())) return;
