@@ -1,5 +1,7 @@
 # Proposal
 
+> Superseded by `persistent-media`. Not to be implemented.
+
 ## Why
 
 Zalo keeps photos, videos and files on its servers for a limited time, and phone sync appears to carry messages but not files. In the first live sync every photo and video preview Olaz looked up was already gone (HTTP 404, marked expired by the official rule), so the phone may hold the only copy. Olaz can save a file only while it still exists, and today it does so only when the user opens it.

@@ -1,0 +1,49 @@
+# Design
+
+## Context
+
+Read in the code and measured on 2026-11-30:
+
+- Photos viewed in chats land in `Caches/Olaz/media` (400 MB), opened documents, voice messages and many videos in `Caches/Olaz/files` (2 GB). Both are evicted.
+- Zalo's client downloads new photos, files, GIFs, voice messages and videos when it stores the message (`enable_predownload_file`), into `ZaloDownloads/resource/<chat>/…`. Its built-in limits are 30 MB for files and 100 MB for videos; the server can change them. One of four new items was not downloaded.
+- It deletes that copy with the message (`removeResourcesByMessage`, `removeResourcesByConvId`), so `ZaloDownloads` is not storage.
+- The message databases have one row per message with `msgId`, `cliMsgId`, `msgType`, `sendDttm`; `Res.db` links a file message to the file's MD5. `SQLiteHost` runs in Olaz, so native code can list new media by id without the page and without reading content.
+- The official client has `getMessagesByMsgIds(ids, conversation)`, which `resolveMedia` can use for messages that are not loaded.
+- `local-media` shows a file from a folder for a message, by an index with one root.
+
+## Goals / Non-Goals
+
+**Goals:** what reaches this Mac stays; one folder a person can browse; few requests.
+**Non-Goals:** see proposal.md. Also no daemon, no file watching, no database of contents.
+
+## Decisions
+
+1. **Copy what is there, fetch only the rest.** Every few minutes and on each trigger: list new media ids natively, take the file from `ZaloDownloads`, the caches or the local index, and ask the official downloader only for what is missing after five minutes. *Alternative:* download everything again: more requests for the same result.
+2. **Listing is native and by id.** `SELECT msgId, cliMsgId, msgType, sendDttm, fromUid` since the last position, per chat whose database file changed. Reading goes through `SQLiteHost`'s read-only connections, never a second writer. *Alternative:* `media-store` pages: no voice messages, and they mark the chat active in Zalo's client.
+3. **The official downloader for the rest.** `resolveMedia` finds messages with `getMessagesByMsgIds` when they are not loaded, and gains the kinds `file` and `voice`. No request is built by Olaz, which keeps it inside `reanalysis/wire-fingerprint.md`.
+4. **One index, format 2, owned by the app.** Tables `roots(id, path, kind)`, `media(conv, id, kind, root, path, size, sha256)`, `items(conv, id, state, tries, reason)`. A format 1 index is read as one read-only root (`rescue`). The new index is built beside the old one and swapped in, and the old one is kept. Albums use the ids the chat shows for their photos.
+5. **Writing.** `.<uuid>.part` in the target directory, copied (a clone on the same volume), synced, size and SHA-256 compared with the source, dated, marked as a download, then renamed with `RENAME_EXCL`. Directories are opened with `openat` and `O_NOFOLLOW` from the folder's descriptor. The only files ever removed are Olaz's own `.part` files.
+6. **Names.** `<chat name>/<yyyy-MM>/<yyyy-MM-dd HH.mm.ss> <me or them>[ document name] <short hash>.<ext>`. A chat folder's name is chosen once and stored; a second chat of that name gets a short hash. NFC, at most 200 bytes, no separators, control characters or leading dots. The hash is keyed, so it shows no ids.
+7. **A marker** `.olaz-media.json` (version, random folder id, keyed account hash, key) identifies the folder. A folder without the right marker is written to only if it is empty and the user chose it.
+8. **Default `~/Pictures/Zalo`.** Visible, included in Time Machine, not synced to iCloud Drive and not behind a macOS permission prompt, unlike Desktop, Documents and Downloads.
+9. **Bringing in rescued media** uses the same writer with the linked files as the source. The originals are not touched; the index prefers the new copy.
+10. **Pacing**, in one place: 3 to 8 s between fetches, 300 per day, pause of 1 h doubling to 24 h on 401, 403 or 429. Guesses until seen live.
+11. **Hidden chats** as in `account-isolation`; checked when queued and before writing.
+
+## Risks / Trade-offs
+
+- [Unusual downloads get the account restricted] → only what the client missed, through its own downloader, paced. Cannot be ruled out.
+- [Recalled media stays] → by design; said before turning it on.
+- [Reading Zalo's databases breaks with a new Zalo version] → a missing table or column shows as "not working"; opened media is still kept.
+- [The 14 days are too long or too short] → items past the shelf life come back as expired and are not asked for again.
+- [Copy on another volume doubles the space] → shown before turning it on; 5 GB reserve.
+- [JPEG XL photos do not open everywhere] → original bytes are kept; macOS opens them.
+- [Album ids] → unknown until seen live: the first task establishes them.
+
+## Migration Plan
+
+Off by default. Turning it on builds the new index and leaves the format 1 file in place; removing the feature returns to it. The folder stays usable without Olaz.
+
+## Open Questions
+
+- Pacing values, after a live week.
