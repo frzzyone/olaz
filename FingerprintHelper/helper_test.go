@@ -1,0 +1,321 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"crypto/sha1"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+// Everything runs against local servers: raw TCP, so a peer can stall at any byte.
+
+type frame struct {
+	command, id, rest string
+	payload           []byte
+}
+
+type client struct {
+	t      *testing.T
+	conn   net.Conn
+	frames chan frame
+}
+
+// newClient is Olaz's end of a connection to an in-process helper.
+func newClient(t *testing.T) *client {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	conn, err := net.Dial("tcp", listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	served, err := listener.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	go handleConn(served)
+	t.Cleanup(func() { conn.Close() })
+	c := &client{t: t, conn: conn, frames: make(chan frame, 1024)}
+	go func() {
+		defer close(c.frames)
+		reader := bufio.NewReader(conn)
+		for {
+			line, err := reader.ReadString('\n')
+			if err != nil {
+				return
+			}
+			command, id, rest := splitCommand(strings.TrimRight(line, "\n"))
+			length := 0
+			switch command {
+			case "CHUNK":
+				length, _ = strconv.Atoi(rest)
+			case "WSMSG":
+				length, _ = strconv.Atoi(strings.Fields(rest)[1])
+			}
+			payload := make([]byte, length)
+			if _, err := io.ReadFull(reader, payload); err != nil {
+				return
+			}
+			c.frames <- frame{command, id, rest, payload}
+		}
+	}()
+	return c
+}
+
+func (c *client) send(line string) {
+	c.t.Helper()
+	if _, err := io.WriteString(c.conn, line); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+func (c *client) request(id string, spec httpRequestSpec) {
+	c.t.Helper()
+	if spec.Method == "" {
+		spec.Method = "GET"
+	}
+	encoded, _ := json.Marshal(spec)
+	c.send("REQ " + id + " " + string(encoded) + "\n")
+}
+
+// expect returns the first frame for id with one of the commands, or fails after the deadline.
+func (c *client) expect(within time.Duration, id string, commands ...string) frame {
+	c.t.Helper()
+	deadline := time.After(within)
+	for {
+		select {
+		case f, ok := <-c.frames:
+			if !ok {
+				c.t.Fatalf("connection ended while waiting for %v %s", commands, id)
+			}
+			for _, command := range commands {
+				if f.id == id && f.command == command {
+					return f
+				}
+			}
+		case <-deadline:
+			c.t.Fatalf("no %v for %s within %v", commands, id, within)
+		}
+	}
+}
+
+// serve answers every accepted connection with handle and returns the port.
+func serve(t *testing.T, handle func(conn net.Conn, request string)) string {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				reader := bufio.NewReader(conn)
+				var request strings.Builder
+				for {
+					line, err := reader.ReadString('\n')
+					if err != nil {
+						return
+					}
+					request.WriteString(line)
+					if line == "\r\n" {
+						break
+					}
+				}
+				handle(conn, request.String())
+			}()
+		}
+	}()
+	return listener.Addr().String()
+}
+
+func upgrade(conn net.Conn, request string) {
+	key := ""
+	for _, line := range strings.Split(request, "\r\n") {
+		if strings.HasPrefix(line, "Sec-WebSocket-Key: ") {
+			key = strings.TrimPrefix(line, "Sec-WebSocket-Key: ")
+		}
+	}
+	sum := sha1.Sum([]byte(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+	fmt.Fprintf(conn, "HTTP/1.1 101 X\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n\r\n",
+		base64.StdEncoding.EncodeToString(sum[:]))
+}
+
+func openSocket(c *client, id, address string) {
+	c.t.Helper()
+	c.send("WSOPEN " + id + ` {"url":"ws://` + address + `/","headers":[],"protocols":[]}` + "\n")
+	c.expect(5*time.Second, id, "WSOPENED")
+}
+
+// waitClosed waits until the peer of conn has gone.
+func waitClosed(conn net.Conn) { _, _ = io.Copy(io.Discard, conn) }
+
+const okResponse = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nhi"
+
+// ---- WebSockets ----
+
+func TestStalledPeerBlocksNothingElse(t *testing.T) {
+	stalled := serve(t, func(conn net.Conn, request string) {
+		conn.(*net.TCPConn).SetReadBuffer(4096)
+		upgrade(conn, request)
+		time.Sleep(30 * time.Second) // never reads
+	})
+	address := serve(t, func(conn net.Conn, _ string) { io.WriteString(conn, okResponse) })
+	c := newClient(t)
+	openSocket(c, "w1", stalled)
+	payload := bytes.Repeat([]byte("x"), 1<<20)
+	c.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	for range 12 {
+		c.send(fmt.Sprintf("WSSEND w1 binary %d\n", len(payload)) + string(payload))
+	}
+	c.request("after", httpRequestSpec{URL: "http://" + address + "/"})
+	c.expect(3*time.Second, "after", "RES")
+}
+
+// A peer that never drains is given up on, rather than buffered for without limit.
+func TestSendQueueIsBounded(t *testing.T) {
+	stalled := serve(t, func(conn net.Conn, request string) {
+		conn.(*net.TCPConn).SetReadBuffer(4096)
+		upgrade(conn, request)
+		time.Sleep(30 * time.Second)
+	})
+	c := newClient(t)
+	openSocket(c, "w1", stalled)
+	payload := bytes.Repeat([]byte("x"), 1<<20)
+	c.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	for range 2*(maxQueuedBytes>>20) + 4 {
+		c.send(fmt.Sprintf("WSSEND w1 binary %d\n", len(payload)) + string(payload))
+	}
+	if f := c.expect(3*time.Second, "w1", "WSCLOSED"); !strings.HasPrefix(f.rest, "1006 ") {
+		t.Fatalf("closed with %s", f.rest)
+	}
+}
+
+func TestMessagesKeepTheirOrder(t *testing.T) {
+	received := make(chan []byte, 1)
+	address := serve(t, func(conn net.Conn, request string) {
+		upgrade(conn, request)
+		var order []byte
+		for {
+			header := make([]byte, 6)
+			if _, err := io.ReadFull(conn, header); err != nil || header[0] == 0x88 {
+				break
+			}
+			body := make([]byte, header[1]&0x7f)
+			io.ReadFull(conn, body)
+			order = append(order, body[0]^header[2])
+		}
+		received <- order
+	})
+	c := newClient(t)
+	openSocket(c, "w1", address)
+	var want []byte
+	for i := range 200 {
+		want = append(want, byte(i))
+		c.send("WSSEND w1 binary 1\n" + string([]byte{byte(i)}))
+	}
+	c.send("WSCLOSE w1 1000\n")
+	if got := <-received; !bytes.Equal(got, want) {
+		t.Fatalf("got %v", got)
+	}
+}
+
+func TestCloseDuringOpenAbandonsIt(t *testing.T) {
+	requested, closed := make(chan struct{}), make(chan struct{})
+	address := serve(t, func(conn net.Conn, request string) {
+		close(requested)
+		time.Sleep(500 * time.Millisecond)
+		upgrade(conn, request)
+		waitClosed(conn)
+		close(closed)
+	})
+	c := newClient(t)
+	c.send(`WSOPEN w1 {"url":"ws://` + address + `/","headers":[],"protocols":[]}` + "\n")
+	<-requested
+	c.send("WSCLOSE w1 1000\n")
+	if f := c.expect(5*time.Second, "w1", "WSOPENED", "WSERR"); f.command != "WSERR" {
+		t.Fatal("a closed socket opened")
+	}
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("upstream socket leaked")
+	}
+}
+
+func TestConnectionEndClosesEverything(t *testing.T) {
+	closed := make(chan string, 2)
+	socket := serve(t, func(conn net.Conn, request string) { upgrade(conn, request); waitClosed(conn); closed <- "ws" })
+	stream := serve(t, func(conn net.Conn, _ string) {
+		io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\nabc")
+		waitClosed(conn)
+		closed <- "stream"
+	})
+	c := newClient(t)
+	openSocket(c, "w1", socket)
+	c.request("a", httpRequestSpec{URL: "http://" + stream + "/", Stream: true})
+	c.expect(5*time.Second, "a", "CHUNK")
+	c.conn.Close()
+	for range 2 {
+		select {
+		case <-closed:
+		case <-time.After(5 * time.Second):
+			t.Fatal("something outlived the connection")
+		}
+	}
+}
+
+// The hello of a wss socket is part of the fingerprint: reliability work must not change it.
+func TestWebSocketHelloIsUnchanged(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	c := newClient(t)
+	c.send(`WSOPEN w1 {"url":"wss://` + listener.Addr().String() + `/","headers":[],"protocols":[]}` + "\n")
+	conn, err := listener.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	record := make([]byte, 517)
+	if _, err := io.ReadFull(conn, record); err != nil {
+		t.Fatal(err)
+	}
+	rest := record[5+4+2+32:]
+	rest = rest[1+int(rest[0]):]
+	rest = rest[2+int(binary.BigEndian.Uint16(rest)):]
+	rest = rest[1+int(rest[0])+2:]
+	var types []uint16
+	for len(rest) >= 4 {
+		kind, length := binary.BigEndian.Uint16(rest), int(binary.BigEndian.Uint16(rest[2:]))
+		if kind&0x0f0f == 0x0a0a {
+			kind = 0 // GREASE
+		}
+		if kind == 16 && string(rest[4:4+length]) != "\x00\x09\x08http/1.1" {
+			t.Errorf("ALPN %q", rest[4:4+length])
+		}
+		types = append(types, kind)
+		rest = rest[4+length:]
+	}
+	// An IP address sends no server_name.
+	if got, want := fmt.Sprint(types), "[0 23 65281 10 11 35 16 5 13 18 51 45 43 27 17513 0 21]"; got != want {
+		t.Errorf("extensions %s, want %s", got, want)
+	}
+}

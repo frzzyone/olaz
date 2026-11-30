@@ -108,4 +108,36 @@ struct NetworkHardeningTests {
         #expect(ContinuousClock.now - start < .seconds(20)) // a quadratic scan takes minutes
         #expect(await eventually { frames == 1 })
     }
+
+    // MARK: 3.3 Writing
+
+    @Test func mainThreadDoesNotWaitForAStoppedHelper() async throws {
+        let helper = try FakeHelper("if ($cmd eq 'WSOPEN') { out(\"WSOPENED $id {}\\n\"); sleep(60) }")
+        defer { helper.stop() }
+        _ = try await helper.proxy.webSocketOpen(id: 1, url: URL(string: "ws://127.0.0.1:1/")!, headers: [], protocols: [])
+        var errors = 0
+        helper.proxy.setWebSocketHandler(id: 1) { if case .error = $0 { errors += 1 } }
+        // Unstick a main thread that does wait, so that this test fails instead of hanging.
+        let pid = try #require(helper.logged("START").first.flatMap { pid_t($0.dropFirst(6)) })
+        DispatchQueue.global().asyncAfter(deadline: .now() + 5) { kill(pid, SIGKILL) }
+        let start = ContinuousClock.now
+        for _ in 0..<20 { helper.proxy.webSocketSend(id: 1, data: Data(count: 1 << 20)) }
+        #expect(ContinuousClock.now - start < .seconds(2))
+        #expect(errors == 0)
+        // Bounded: far more than the limit ends the socket instead of filling memory.
+        for _ in 0..<20 { helper.proxy.webSocketSend(id: 1, data: Data(count: 8 << 20)) }
+        #expect(await eventually(2) { errors == 1 })
+    }
+
+    @Test func framesKeepTheirOrder() async throws {
+        let helper = try FakeHelper("if ($cmd eq 'WSOPEN') { out(\"WSOPENED $id {}\\n\") }")
+        defer { helper.stop() }
+        _ = try await helper.proxy.webSocketOpen(id: 1, url: URL(string: "ws://127.0.0.1:1/")!, headers: [], protocols: [])
+        for i in 0..<500 { helper.proxy.webSocketSend(id: 1, text: String(format: "%05d", i)) }
+        helper.proxy.webSocketClose(id: 1)
+        #expect(await eventually { helper.logged("WSCLOSE").count == 1 })
+        let expected: [String] = (0..<500).map { String(format: "WSSEND w1 %05d", $0) }
+        #expect(helper.logged("WSSEND") == expected)
+        #expect(helper.log.last?.hasPrefix("WSCLOSE") == true)
+    }
 }

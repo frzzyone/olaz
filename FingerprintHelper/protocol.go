@@ -88,39 +88,39 @@ func httpClients() (follow, noFollow tls_client.HttpClient, err error) {
 	return httpFollow, httpNoFollow, clientsErr
 }
 
-// Cancellation for in-flight requests and websocket sessions, by id.
-var (
-	cancelsMu sync.Mutex
-	cancels   = map[string]context.CancelFunc{}
-)
+// conn is one Olaz↔helper connection: commands are read sequentially, replies are written
+// from many goroutines under a lock.
+// Requests and sockets belong to it and end with it.
+type conn struct {
+	net.Conn
+	writeMu sync.Mutex
 
-func registerCancel(id string) context.Context {
-	cancelsMu.Lock()
-	defer cancelsMu.Unlock()
-	ctx, cancel := context.WithCancel(context.Background())
-	cancels[id] = cancel
-	return ctx
+	ctx     context.Context
+	mu      sync.Mutex
+	cancels map[string]context.CancelFunc
+	sockets map[string]*wsSession
 }
 
-func cancelRequest(id string) {
-	cancelsMu.Lock()
-	defer cancelsMu.Unlock()
-	if cancel, ok := cancels[id]; ok {
+// register makes id cancellable. Called by the command loop, so a CANCEL that follows finds it.
+func (c *conn) register(id string) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(c.ctx)
+	c.mu.Lock()
+	c.cancels[id] = cancel
+	c.mu.Unlock()
+	return ctx, func() {
+		c.mu.Lock()
+		delete(c.cancels, id)
+		c.mu.Unlock()
 		cancel()
 	}
 }
 
-func releaseCancel(id string) {
-	cancelsMu.Lock()
-	defer cancelsMu.Unlock()
-	delete(cancels, id)
-}
-
-// conn is one Olaz↔helper connection: commands are read sequentially, replies are written
-// from many goroutines under a lock.
-type conn struct {
-	net.Conn
-	writeMu sync.Mutex
+func (c *conn) cancel(id string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if cancel, ok := c.cancels[id]; ok {
+		cancel()
+	}
 }
 
 func (c *conn) writeLine(line string) error {
@@ -150,7 +150,9 @@ func (c *conn) writeJSONLine(prefix string, value any) error {
 
 func handleConn(nc net.Conn) {
 	defer nc.Close()
-	c := &conn{Conn: nc}
+	ctx, cancelAll := context.WithCancel(context.Background())
+	defer cancelAll()
+	c := &conn{Conn: nc, ctx: ctx, cancels: map[string]context.CancelFunc{}, sockets: map[string]*wsSession{}}
 
 	reader := bufio.NewReaderSize(nc, 64<<10)
 	for {
@@ -176,26 +178,28 @@ func handleConn(nc net.Conn) {
 					file.Close()
 				}
 			}
+			ctx, release := c.register(id)
 			go func(id, jsonSpec string) {
-				defer releaseCancel(id)
+				defer release()
 				spec := httpRequestSpec{}
 				if err := json.Unmarshal([]byte(jsonSpec), &spec); err != nil {
 					_ = c.writeJSONLine("ERR "+id+" ", httpResponseSpec{Error: "bad request json: " + err.Error()})
 					return
 				}
 				if spec.Stream {
-					performStream(c, id, spec)
+					performStream(ctx, c, id, spec)
 				} else {
-					performRequest(c, id, spec)
+					performRequest(ctx, c, id, spec)
 				}
 			}(id, rest)
 		case "CANCEL":
 			if id != "" {
-				cancelRequest(id)
+				c.cancel(id)
 			}
 		case "WSOPEN":
 			if id != "" {
-				go openWebSocket(c, id, rest)
+				ctx, release := c.register(id)
+				go openWebSocket(ctx, release, c, id, rest)
 			}
 		case "WSSEND":
 			// rest = "text|binary <len>"
@@ -212,14 +216,14 @@ func handleConn(nc net.Conn) {
 				log.Printf("wssend read: %v", err)
 				return
 			}
-			sendWebSocket(id, parts[0], payload)
+			sendWebSocket(c, id, parts[0], payload)
 		case "WSCLOSE":
 			code := 1000
 			if value, err := strconv.Atoi(rest); err == nil {
 				code = value
 			}
 			if id != "" {
-				closeWebSocket(id, code)
+				closeWebSocket(c, id, code)
 			}
 		case "SHUTDOWN":
 			_ = c.writeLine("BYE\n")
@@ -273,9 +277,7 @@ func newUpstreamRequest(ctx context.Context, spec httpRequestSpec) (*http.Reques
 }
 
 // non-streaming: the whole body in one RES frame (base64, capped).
-func performRequest(c *conn, id string, spec httpRequestSpec) {
-	ctx := registerCancel(id)
-	defer releaseCancel(id)
+func performRequest(ctx context.Context, c *conn, id string, spec httpRequestSpec) {
 	if spec.TimeoutMs > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, time.Duration(spec.TimeoutMs)*time.Millisecond)
@@ -334,9 +336,7 @@ func performRequest(c *conn, id string, spec httpRequestSpec) {
 
 // streaming: RESHEAD, then CHUNK frames until END (or ERR). Redirects are answered as a
 // complete RES so Swift can re-issue them with its own per-hop headers.
-func performStream(c *conn, id string, spec httpRequestSpec) {
-	ctx := registerCancel(id)
-	defer releaseCancel(id)
+func performStream(ctx context.Context, c *conn, id string, spec httpRequestSpec) {
 	ctx, requestCancel := context.WithCancel(ctx)
 	defer requestCancel()
 

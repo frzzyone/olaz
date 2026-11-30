@@ -178,11 +178,11 @@ final class FingerprintProxy {
             process.terminate()
             return nil
         }
-        connection.onFrame = { [weak self] frame in
+        connection.onFrame = { [weak self, weak connection] frame in
             guard let self else { return }
             switch frame {
             case .closed:
-                self.helperDied(stderrTail: stderrTail.withLock { $0 })
+                self.connectionEnded(connection, process, stderrTail: stderrTail.withLock { $0 })
             case .wsEvent(let session, let event):
                 self.handleWebSocketEvent(session, event)
             }
@@ -202,17 +202,23 @@ final class FingerprintProxy {
         return connection
     }
 
-    private func helperDied(stderrTail: [String]) {
-        let status = process?.terminationStatus.description ?? "?"
+    private func connectionEnded(_ ended: Connection?, _ process: Process, stderrTail: [String]) {
+        // Without its connection a helper is of no use. One that stopped answering does not exit by itself.
+        if process.isRunning { process.terminate() }
+        // Already stopped, or still starting (`start` reports that).
+        guard case .ready(let current) = state, current === ended else { return }
+        let status = process.isRunning ? "running" : "\(process.terminationStatus)" // raises while running
         fpLog.error("fingerprint helper exited (status \(status, privacy: .public)) \(stderrTail.joined(separator: " | "), privacy: .public)")
-        if case .ready(let connection) = state {
-            state = .failed("helper exited", retryAt: Date().addingTimeInterval(retryDelay()))
-            connection.failAllPending(Error.connectionLost("helper exited"))
-            for (_, handler) in webSocketHandlers { handler(.error("helper exited")) }
-            webSocketHandlers.removeAll()
-            restartAttempts += 1
-        }
-        process = nil
+        state = .failed("helper exited", retryAt: Date().addingTimeInterval(retryDelay()))
+        restartAttempts += 1
+        self.process = nil
+        failSockets("helper exited")
+    }
+
+    private func failSockets(_ reason: String) {
+        let handlers = webSocketHandlers.values
+        webSocketHandlers.removeAll()
+        for handler in handlers { handler(.error(reason)) }
     }
 
     private func sweepStaleSockets(in directory: URL) {
@@ -319,8 +325,7 @@ final class FingerprintProxy {
     // MARK: Shutdown
 
     func shutdown() {
-        guard case .ready(let connection) = state else { return }
-        connection.shutdown()
+        if case .ready(let connection) = state { connection.close() }
         state = .failed("shut down", retryAt: .distantFuture)
         process?.terminate()
         process = nil
