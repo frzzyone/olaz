@@ -137,7 +137,18 @@ private extension View {
     /// Carries the coach mark of the tour's "message" step (the newest message of the chat). It sits in a background so the row
     /// keeps its identity when a newer message takes the mark over.
     func messageTourAnchor(_ active: Bool) -> some View {
-        background { if active { Color.clear.tourAnchor(.message, arrowEdge: .trailing) } }
+        modifier(MessageTourAnchor(active: active))
+    }
+}
+
+/// Only while the tour's "message" step runs: in the lazy stack the anchor's appear / disappear hooks fire on every re-insertion of the
+/// row, and when an album re-laid the rows out that became an endless layout loop.
+private struct MessageTourAnchor: ViewModifier {
+    @Environment(ShellModel.self) private var shell
+    let active: Bool
+
+    func body(content: Content) -> some View {
+        content.background { if active, shell.tour == .message { Color.clear.tourAnchor(.message, arrowEdge: .trailing) } }
     }
 }
 

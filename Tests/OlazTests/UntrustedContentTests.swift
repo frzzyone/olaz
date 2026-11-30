@@ -263,3 +263,34 @@ import SwiftUI
         }
     }
 }
+
+// MARK: - The newest row and the tour
+
+@Suite(.serialized) @MainActor struct MessageTourAnchorTests {
+    /// Outside the tour the newest row carries no anchor: its appear / disappear hooks fed an endless layout loop when an album arrived.
+    @Test func theNewestRowIsAnAnchorOnlyDuringItsStep() {
+        let registry = TourAnchorRegistry(), shell = ShellModel()
+        let message = ChatMessage(id: "1", conversationId: "c1", senderId: "u", senderName: "An", senderAvatar: nil, isMine: false, kind: .text, text: "x",
+                                  date: Date(timeIntervalSince1970: 1.7e9), status: .sent, quote: nil, reactions: [], isE2EE: false)
+        // Another instance owns the step, so no popover opens in the off-screen window.
+        let owner = UUID()
+        registry.register(.message, id: owner)
+        let host = NSHostingView(rootView: MessageRow(message: message, isGroup: false, firstInGroup: true, lastInGroup: true, showStatus: false, isNewest: true,
+                                                      onReply: { _ in }, onReact: { _, _ in })
+            .environment(ZaloEngine()).environment(shell).environment(\.tourAnchors, registry))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 200), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        func anchored() -> Bool {
+            for _ in 0..<6 { host.layoutSubtreeIfNeeded(); RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+            return registry.count(of: .message) > 1
+        }
+        #expect(!anchored())
+        shell.tour = .search
+        #expect(!anchored())
+        shell.tour = .message
+        #expect(anchored())
+        shell.tour = nil
+        #expect(!anchored())
+    }
+}
