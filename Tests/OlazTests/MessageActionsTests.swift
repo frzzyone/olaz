@@ -17,6 +17,7 @@ import Foundation
                                       "protected": true, "pinned": true])
         #expect(menu.forward == .blocked && menu.recall && menu.delete == .forMe && menu.pin && menu.star == .unstar)
         #expect(menu.starred && menu.isProtected && menu.pinned)
+        #expect(menu.blockedText == MessageMenu.protectedText && MessageMenu(json: ["protected": true, "unverified": true]).blockedText == MessageMenu.unverifiedText)
         let empty = MessageMenu(json: ["forward": "", "delete": "", "star": ""])
         #expect(empty == MessageMenu())
         #expect(MessageMenu(json: NSNull()) == MessageMenu())
@@ -315,6 +316,44 @@ import Foundation
         #expect(h.run("d2", "window.__zaloMsgActions.deleteForMe('u2', '500', true)")?["status"] as? String == "done")
         // Someone else's message needs no confirm.
         #expect(h.run("d3", "window.__zaloMsgActions.deleteForMe('u2', '901', false)")?["status"] as? String == "done")
+    }
+
+    /// The official check gone, throwing, or not ready: nothing of the conversation may be copied, forwarded or starred, and the text says why.
+    @Test(arguments: ["delete window.__zaloRequire.c.czzM", "window.__zaloRequire.c.czzM.exports = { ConversationPrivacy: { GetModule: function () { return {}; } } }",
+                      "window.__zaloRequire.c.czzM.exports.ConversationPrivacy.GetModule = function () { return { isContentProtected: function () { throw 1; } }; }"])
+    func sharingIsRefusedWhileProtectionIsUnknown(_ breakage: String) {
+        let h = harness()
+        h.ctx.evaluateScript(breakage)
+        let m = menu(h, "u2", 0)
+        #expect(m["forward"] as? String == "blocked" && m["star"] as? String == "blocked" && m["protected"] as? Bool == true && m["unverified"] as? Bool == true)
+        for call in ["forward('u2', '500', ['u3'])", "star('u2', '500', true)"] {
+            let r = h.run("r", "window.__zaloMsgActions.\(call)")
+            #expect(r?["status"] as? String == "denied" && r?["text"] as? String == MessageMenu.unverifiedText)
+        }
+        #expect(calls(h).isEmpty)
+        #expect(h.run("p", "window.__zaloMsgActions.isProtected('u2').then(function (v) { return { v: v }; })")?["v"] is NSNull)
+        // A conversation that is known stays as it is.
+        #expect(menu(harness(), "u2", 0)["unverified"] as? Bool == false)
+    }
+
+    @Test func protectionIsUnknownUntilTheClientIsReady() {
+        let h = harness()
+        h.ctx.evaluateScript("window.__zaloChat.__core.ready = async function () { return false; }")
+        #expect(h.run("p", "window.__zaloMsgActions.isProtected('u2').then(function (v) { return { v: v }; })")?["v"] is NSNull)
+    }
+
+    @Test(arguments: ["delete window.__zaloRequire.c.NDmK", "delete cfg.enable_popup_confim_del", "window.__zaloRequire.c.NDmK.exports = { default: function () {} }"])
+    func deleteAsksFirstWhileTheConfigIsUnknown(_ breakage: String) {
+        let h = harness()
+        h.ctx.evaluateScript(breakage)
+        #expect(h.run("d", "window.__zaloMsgActions.deleteForMe('u2', '500', false)")?["status"] as? String == "confirm")
+        #expect(calls(h).isEmpty)
+    }
+
+    @MainActor @Test func copyIsRefusedWithAMessageWhenNothingAnswers() async {
+        // No page at all: the same as a timeout or a reload.
+        #expect(await ZaloEngine().copyAllowed(in: "u2") == false)
+        #expect(CardActionCenter.shared.notice?.text == MessageMenu.unverifiedText)
     }
 
     @Test func starAndUnstarUpdateTheStore() {

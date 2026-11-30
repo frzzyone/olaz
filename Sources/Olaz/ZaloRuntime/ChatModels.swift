@@ -328,6 +328,11 @@ struct MessageMenu: Equatable, Sendable {
     var pinned = false
     /// "Chặn chia sẻ" is on in this conversation: nothing may be forwarded, copied or saved.
     var isProtected = false
+    /// Protected only because the official check could not be read.
+    var isUnverified = false
+    static let protectedText = "Trò chuyện này đã bật Chặn chia sẻ"
+    static let unverifiedText = "Chưa kiểm tra được quyền chia sẻ của trò chuyện này. Hãy thử lại sau giây lát."
+    var blockedText: String { isUnverified ? Self.unverifiedText : Self.protectedText }
 
     init() {}
 
@@ -345,6 +350,7 @@ struct MessageMenu: Equatable, Sendable {
         starred = row["starred"] as? Bool ?? false
         pinned = row["pinned"] as? Bool ?? false
         isProtected = row["protected"] as? Bool ?? false
+        isUnverified = row["unverified"] as? Bool ?? false
     }
 }
 

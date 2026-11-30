@@ -398,7 +398,7 @@ struct MessageRow: View {
                 }
             }
             if actions.isProtected {
-                Text("Trò chuyện này đã bật Chặn chia sẻ")
+                Text(actions.blockedText)
             }
         }
         if actions.recall || actions.delete != nil {

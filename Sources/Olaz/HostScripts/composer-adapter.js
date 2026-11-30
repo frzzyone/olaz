@@ -261,7 +261,14 @@
   const extOf = (name) => { const s = str(name); const i = s.lastIndexOf('.'); return i < 0 ? '' : s.slice(i + 1).toLowerCase(); };
   const photoExts = () => { const list = cfg().supportPhoto; return Array.isArray(list) && list.length ? list.map((x) => String(x).toLowerCase()) : ['jpg', 'png', 'gif', 'jpeg', 'webp']; };
   const maxFiles = () => Number(cfg().maxNumberOfFile) || 50;
-  const locked = (convId) => isGroupId(convId) && safe(() => !!(M.verify && M.verify.verifySetting({ field: 'lockSendMsg', convId })), false);
+  // Why nothing may be sent to `convId` (null = it may). Without the service a group's setting is unknown: refused (as in card-actions-adapter.js).
+  const lockReply = (convId) => {
+    if (!isGroupId(convId)) return null;
+    scan();
+    const locked = safe(() => !!M.verify.verifySetting({ field: 'lockSendMsg', convId }), null);
+    if (locked === null) return { status: 'error', text: 'Không thể kiểm tra quyền gửi tin nhắn trong nhóm. Hãy thử lại sau giây lát.' };
+    return locked ? { status: 'locked', text: LOCKED_TEXT } : null;
+  };
   const boxOrStatus = async (convId, needsOpen) => {
     const box = await core.boxFor(convId, needsOpen);
     return typeof box === 'string' ? { status: box } : box;
@@ -289,7 +296,8 @@
       if (!files.length) return { status: 'cancelled' };
       const box = await boxOrStatus(convId, true);
       if (box.status) return box;
-      if (locked(convId)) return { status: 'locked', text: LOCKED_TEXT };
+      const refused = lockReply(convId);
+      if (refused) return refused;
       uploadAsFiles(box, files);
       diag(`files ${files.length}`);
       return { status: 'done' };
@@ -305,7 +313,8 @@
       if (!files.length) return { status: 'cancelled' };
       const box = await boxOrStatus(convId, true);
       if (box.status) return box;
-      if (locked(convId)) return { status: 'locked', text: LOCKED_TEXT };
+      const refused = lockReply(convId);
+      if (refused) return refused;
       if (files.length > maxFiles()) { box.cc._notifySendTooManyFile(); return { status: 'invalid' }; }
       const exts = photoExts();
       const photos = files.filter((f) => exts.includes(extOf(f.name)));
@@ -338,7 +347,8 @@
       if (!file) return { status: 'cancelled' };
       const target = toMe ? str(cfg().sendToMeId) : convId;
       if (!target) return { status: 'error' };
-      if (!toMe && locked(target)) return { status: 'locked', text: LOCKED_TEXT };
+      const refused = toMe ? null : lockReply(target);
+      if (refused) return refused;
       const box = await boxOrStatus(target, false);
       if (box.status) return box;
       await sendShotTo(box, file, toMe);
@@ -355,7 +365,8 @@
       if (!file) return { status: 'cancelled' };
       let sent = 0;
       for (const id of ids) {
-        if (locked(id)) { toast(LOCKED_TEXT); continue; }
+        const refused = lockReply(id);
+        if (refused) { toast(refused.text); continue; }
         const box = await boxOrStatus(id, false);
         if (box.status) continue;
         try {
@@ -387,7 +398,8 @@
     return withScope(convId, async () => {
       const box = await boxOrStatus(convId, false);
       if (box.status) return box;
-      if (locked(convId)) return { status: 'locked', text: LOCKED_TEXT };
+      const refused = lockReply(convId);
+      if (refused) return refused;
       scan();
       const me = meProfile();
       const uid = str(me && me.userId) || meNow();

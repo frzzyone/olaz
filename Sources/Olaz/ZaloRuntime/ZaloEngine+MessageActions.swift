@@ -183,10 +183,12 @@ extension ZaloEngine {
         }
     }
 
-    private func copyAllowed(in conversationId: String) async -> Bool {
+    func copyAllowed(in conversationId: String) async -> Bool {
         let answer = await raceTimeout(5) { [self] in JSBox(value: await evaluateActions("isProtected", [conversationId])) }
-        guard (answer?.value as? Bool) == true else { return true }
-        CardActionCenter.shared.show("Trò chuyện này đã bật Chặn chia sẻ", in: conversationId)
+        // Only an explicit "not protected" allows the copy: no answer, a timeout or a reload must not get around it.
+        let protected = answer?.value as? Bool
+        if protected == false { return true }
+        CardActionCenter.shared.show(protected == nil ? MessageMenu.unverifiedText : MessageMenu.protectedText, in: conversationId)
         return false
     }
 
@@ -194,7 +196,7 @@ extension ZaloEngine {
 
     func requestForward(_ message: ChatMessage) {
         guard message.menu.forward == .available else {
-            if message.menu.forward == .blocked { CardActionCenter.shared.show("Trò chuyện này đã bật Chặn chia sẻ", in: message.conversationId) }
+            if message.menu.forward == .blocked { CardActionCenter.shared.show(message.menu.blockedText, in: message.conversationId) }
             return
         }
         forwardRequest = ForwardRequest(conversationId: message.conversationId, message: message)
@@ -275,7 +277,7 @@ extension ZaloEngine {
 
     func setStarred(_ message: ChatMessage, _ on: Bool) {
         if on, message.menu.star == .blocked {
-            CardActionCenter.shared.show("Trò chuyện này đã bật Chặn chia sẻ", in: message.conversationId)
+            CardActionCenter.shared.show(message.menu.blockedText, in: message.conversationId)
             return
         }
         runAction(message, on ? "star" : "unstar", [message.conversationId, message.id, on], method: "star", failure: "Có lỗi xảy ra")
