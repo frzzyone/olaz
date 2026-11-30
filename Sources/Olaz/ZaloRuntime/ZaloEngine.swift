@@ -294,17 +294,55 @@ final class ZaloEngine {
     func logOut() {
         ZaloMainProcess.clearCookies()
         mainProcess?.resetAccountState()
-        profile = nil
-        conversations = []
-        conversationIndex = [:]
-        resetConversationActions()
+        resetAccountState()
+        refreshQR()
+    }
+
+    /// Sign-out, from this app or by the server: nothing of the account may show up in, or act for, the next one.
+    private func resetAccountState() {
+        forgetAccount()
+        CardActionCenter.shared.reset()
+        resetCardState()
         resetCloud()
         resetPolls()
         resetStickers()
+        NativeNotifier.shared.resetForLogout()
+    }
+
+    /// The engine's own part of a sign-out: every per-account value back to what a fresh engine holds. What describes
+    /// the device stays: the runtime phase and version, the log, why the session ended, the macOS notification
+    /// permission, the native call helper.
+    func forgetAccount() {
+        profile = nil
+        conversations = []
+        conversationIndex = [:]
+        selfConversationId = nil
+        navigationRequest = nil
+        conversationExtras = ConversationExtras()
+        openConversationId = nil
+        messages = [:]
+        hasMoreHistory = [:]
+        historyTicks = [:]
+        typing = [:]
+        failedDrafts = FailedDraftStore()   // unsent text of the previous account must not show up in the next one
+        transfer = nil
+        canStartTransfer = false
+        transferStartBlockedReason = nil
+        contacts = ContactsState()
+        var notifications = NotificationSettingsState()   // mutes and the official settings are the account's
+        notifications.authorization = notificationSettings.authorization
+        notificationSettings = notifications
+        var calls = CallState()
+        calls.helperProblem = call.helperProblem
+        calls.nativeRunning = call.nativeRunning
+        calls.nativePID = call.nativePID
+        calls.nativeState = call.nativeState
+        call = calls
+        cloud = CloudState()
+        polls = PollStore()
+        resetConversationActions()
         resetComposer()
         resetMessageActions()
-        failedDrafts = FailedDraftStore()   // unsent text of the previous account must not show up in the next one
-        refreshQR()
     }
 
     // MARK: Events from the runtime
@@ -317,16 +355,8 @@ final class ZaloEngine {
             signOutNotice = nil
             phase = .signingIn
         case .loggedOut:
-            profile = nil
-            CardActionCenter.shared.reset()
-            resetCardState()
-            resetConversationActions()
-            resetCloud()
-            resetPolls()
-            resetStickers()
-            resetComposer()
-            resetMessageActions()
-            failedDrafts = FailedDraftStore()
+            // `ZaloMainProcess.backToLogin` already reset its own account state and loads the login page.
+            resetAccountState()
             phase = .login(LoginState())
         case .badge:
             break
@@ -352,7 +382,7 @@ final class ZaloEngine {
         }
     }
 
-    private func handle(state: [String: Any]) {
+    func handle(state: [String: Any]) {
         EngineLog.shared.write("state page=\(state["page"] ?? "-") event=\(state["event"] ?? "-") keys=\(state.keys.sorted())")
         switch state["page"] as? String {
         case "login":
