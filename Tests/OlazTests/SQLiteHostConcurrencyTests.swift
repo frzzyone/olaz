@@ -141,4 +141,58 @@ import SQLite3
         let later = Task { try await h.open("user/contacts", requestedVersion: 5, sessional: false, owner: next.id) }
         #expect(try await value(of: later, within: 3)?.migrate == true)
     }
+
+    @Test func statementsRacingCloseAllRunOnAnOpenConnection() async throws {
+        let h = try host()
+        _ = try await h.run("user/messages", Self.statement("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)"))
+        let failures = Counter(), finished = Counter()
+        await withTaskGroup(of: Void.self) { group in
+            for writer in 0..<8 {
+                group.addTask {
+                    for row in 0..<4000 {
+                        do { _ = try await h.run("user/messages", Self.statement("INSERT INTO t (v) VALUES (?)", ["\(writer)-\(row)"])) }
+                        catch { failures.add() }
+                    }
+                    finished.add()
+                }
+            }
+            // Logout's `closeAll`, another page's CLOSE_DB: for as long as the writers run.
+            group.addTask { while finished.count < 8 { await h.close("user/messages") } }
+        }
+        #expect(failures.count == 0)
+        let count = try await h.get("user/messages", Self.statement("SELECT COUNT(*) AS n FROM t"))
+        #expect(count?["n"] as? Int64 == 32000)
+    }
+
+    @Test func aWaitingOpenerSurvivesTheCloseOfItsConnection() async throws {
+        let h = try host()
+        let migrator = Page()
+        #expect(try await h.open("user/messages", requestedVersion: 5, sessional: false, owner: migrator.id).migrate)
+        let waiting = Task { try await h.open("user/messages", requestedVersion: 5, sessional: false) }
+        try await Task.sleep(for: .milliseconds(100))
+        await h.close("user/messages")
+        _ = try await h.run("user/messages", Self.statement("PRAGMA user_version = 5"))
+        h.migrated("user/messages", owner: migrator.id)
+        let opened = try await value(of: waiting, within: 3)
+        #expect(opened?.userVersion == 5 && opened?.migrate == false)
+    }
+
+    @Test func aStatementRacingDeleteDoesNotWriteToAnUnlinkedFile() async throws {
+        let h = try host()
+        let create = Self.statement("CREATE TABLE IF NOT EXISTS t (v TEXT)")
+        for _ in 0..<150 {
+            _ = try await h.run("user/messages", create)
+            await withTaskGroup(of: Void.self) { group in
+                for _ in 0..<4 { group.addTask { for _ in 0..<20 { _ = try? await h.run("user/messages", create) } } }
+                group.addTask { await h.delete("user/messages") }
+            }
+            // Whichever came last, the connection now open is the file on disk: what it stores survives a reopen.
+            _ = try await h.run("user/messages", create)
+            _ = try await h.run("user/messages", Self.statement("INSERT INTO t (v) VALUES ('kept')"))
+            await h.close("user/messages")
+            let kept = try? await h.get("user/messages", Self.statement("SELECT COUNT(*) AS n FROM t"))
+            #expect(kept?["n"] as? Int64 == 1)
+            await h.delete("user/messages")
+        }
+    }
 }

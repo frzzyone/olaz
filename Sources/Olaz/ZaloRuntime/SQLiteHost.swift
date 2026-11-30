@@ -38,6 +38,8 @@ final class SQLiteHost: @unchecked Sendable {
         let db: OpaquePointer
         let queue: DispatchQueue
         var sessional: Bool
+        /// Set on `queue` right before the handle is freed: work queued behind a close must not touch `db`.
+        var closed = false
         init(db: OpaquePointer, name: String, sessional: Bool) {
             self.db = db
             self.sessional = sessional
@@ -98,8 +100,8 @@ final class SQLiteHost: @unchecked Sendable {
         while true {
             let ended = await waitForMigration(name)
             // After the wait: the connection from before it may have been closed meanwhile.
-            let connection = try connect(name, sessional: sessional)
-            let current = try await onQueue(connection) { c in try Self.userVersion(c.db) }
+            _ = try connect(name, sessional: sessional)
+            let current = try await onQueue(name) { c in try Self.userVersion(c.db) }
             let requested = max(requestedVersion ?? current, 1)
             guard current != requested else { return (current, false) }
             // Another opener may have claimed the migration, or even finished it, while the version was read.
@@ -159,6 +161,7 @@ final class SQLiteHost: @unchecked Sendable {
         guard let connection = lock.withLock({ connections.removeValue(forKey: name) }) else { return }
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             connection.queue.async {
+                connection.closed = true
                 sqlite3_close_v2(connection.db)
                 continuation.resume()
             }
@@ -175,11 +178,20 @@ final class SQLiteHost: @unchecked Sendable {
 
     /// Closes and removes the database and its WAL / shm files.
     func delete(_ fullname: String) async {
-        await close(fullname)
+        let name = sanitized(fullname)
         let url = fileURL(fullname)
-        let fm = FileManager.default
-        for suffix in ["", "-shm", "-wal"] {
-            try? fm.removeItem(atPath: url.path + suffix)
+        // Nothing may open the file between the close and the unlink: that connection would keep writing to a file
+        // without a name, lost at the next launch.
+        connectLock.withLock {
+            if let connection = lock.withLock({ connections.removeValue(forKey: name) }) {
+                connection.queue.sync {
+                    connection.closed = true
+                    sqlite3_close_v2(connection.db)
+                }
+            }
+            for suffix in ["", "-shm", "-wal"] {
+                try? FileManager.default.removeItem(atPath: url.path + suffix)
+            }
         }
     }
 
@@ -259,8 +271,7 @@ final class SQLiteHost: @unchecked Sendable {
 
     /// `run`: `{lastID, changes}`; a failed UNIQUE constraint still resolves (official behaviour).
     func run(_ fullname: String, _ statement: Statement) async throws -> [String: Any] {
-        let connection = try connection(fullname)
-        return try await onQueue(connection) { c in
+        return try await onQueue(fullname) { c in
             do { try Self.execute(c.db, statement) } catch let error as SQLiteError where error.isUniqueConstraint {}
             return Unchecked(value: ["lastID": sqlite3_last_insert_rowid(c.db), "changes": Int64(sqlite3_changes(c.db))] as [String: Any])
         }.value
@@ -271,9 +282,8 @@ final class SQLiteHost: @unchecked Sendable {
     /// region isolation cannot prove that at the (main-actor → serial-queue) hop, and `sending` alone
     /// no longer suffices for `[[Any]]`.
     func runs(_ fullname: String, query: String, rows: Unchecked<[[Any]]>) async throws {
-        let connection = try connection(fullname)
         let boxed = rows
-        try await onQueue(connection) { c in
+        try await onQueue(fullname) { c in
             try Self.transaction(c.db) {
                 let prepared = try Self.prepare(c.db, query)
                 defer { sqlite3_finalize(prepared) }
@@ -294,8 +304,7 @@ final class SQLiteHost: @unchecked Sendable {
 
     /// `serialize`: a list of `run` / `runs` in one transaction.
     func serialize(_ fullname: String, _ items: [SerializedItem]) async throws {
-        let connection = try connection(fullname)
-        try await onQueue(connection) { c in
+        try await onQueue(fullname) { c in
             try Self.transaction(c.db) {
                 for item in items {
                     switch item {
@@ -317,21 +326,18 @@ final class SQLiteHost: @unchecked Sendable {
     }
 
     func all(_ fullname: String, _ statement: Statement) async throws -> [[String: Any]] {
-        let connection = try connection(fullname)
-        return try await onQueue(connection) { c in Unchecked(value: try Self.rows(c.db, statement)) }.value
+        return try await onQueue(fullname) { c in Unchecked(value: try Self.rows(c.db, statement)) }.value
     }
 
     func get(_ fullname: String, _ statement: Statement) async throws -> [String: Any]? {
-        let connection = try connection(fullname)
-        return try await onQueue(connection) { c in Unchecked(value: try Self.rows(c.db, statement, limit: 1).first) }.value
+        return try await onQueue(fullname) { c in Unchecked(value: try Self.rows(c.db, statement, limit: 1).first) }.value
     }
 
     /// `optimized-all`: every query bound with each of its parameter rows; all rows concatenated.
     /// Params arrive `Unchecked`-boxed (same reason as `runs`).
     func optimizedAll(_ fullname: String, queries: [String], params: Unchecked<[[[Any]]]>) async throws -> [[String: Any]] {
-        let connection = try connection(fullname)
         let boxed = params
-        return try await onQueue(connection) { c in
+        return try await onQueue(fullname) { c in
             var out: [[String: Any]] = []
             let rowsPerQuery = boxed.value
             for (index, query) in queries.enumerated() {
@@ -350,11 +356,18 @@ final class SQLiteHost: @unchecked Sendable {
 
     // MARK: SQLite plumbing (always on the connection's queue)
 
-    private func onQueue<T: Sendable>(_ connection: Connection, _ body: @escaping @Sendable (Connection) throws -> T) async throws -> T {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<T, Error>) in
-            connection.queue.async {
-                do { continuation.resume(returning: try body(connection)) } catch { continuation.resume(throwing: error) }
+    /// Runs `body` on the database's queue. A connection that was closed while the work waited is replaced by a fresh
+    /// one: the statement neither touches the freed handle nor gets lost.
+    private func onQueue<T: Sendable>(_ fullname: String, _ body: @escaping @Sendable (Connection) throws -> T) async throws -> T {
+        while true {
+            let connection = try connection(fullname)
+            let result: T? = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<T?, Error>) in
+                connection.queue.async {
+                    guard !connection.closed else { continuation.resume(returning: nil); return }
+                    do { continuation.resume(returning: try body(connection)) } catch { continuation.resume(throwing: error) }
+                }
             }
+            if let result { return result }
         }
     }
 
