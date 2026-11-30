@@ -899,7 +899,7 @@ struct MessageTransferState: Equatable, Sendable {
     var message: String?
     // Optional detail from the official client (transfer-adapter.js `TransferJSON`).
     /// Official stage: modal / suggestion / openMobile / confirmMobile / waitForBackup /
-    /// conversationList / messages / otherMessages / downloading / decrypting / restoring.
+    /// conversationList / messages / otherMessages / downloading / decrypting / restoring / waitForNetwork.
     var stage: String? = nil
     var stageIndex: Int? = nil
     var stageCount: Int? = nil
@@ -911,8 +911,12 @@ struct MessageTransferState: Equatable, Sendable {
     var errorName: String? = nil
     /// Failed phase: `respondToTransfer(accept: true)` retries.
     var canRetry: Bool = false
+    /// The user hid the card; the sync goes on and the sidebar shows it.
+    var minimized: Bool = false
     /// Server-driven texts of the official first-login modal.
     var officialTitle: String? = nil
     var officialDescription: String? = nil
     var officialSuggestion: String? = nil
+
+    var isRunning: Bool { phase == .waitingForPhone || phase == .transferring }
 }

@@ -68,6 +68,8 @@ final class SQLiteHost: @unchecked Sendable {
     private var migrations: [String: Migration] = [:]
     /// Counts ended handshakes: a schema version read before one ended says nothing about the file now.
     private var migrationsEnded = 0
+    /// Counts deletions per database: a page that opened an earlier one must open (and migrate) it again.
+    private var deletions: [String: Int] = [:]
 
     /// `root`: the directory that holds the database files (`<userData>/sqlite/_production`).
     init(root: URL) {
@@ -183,6 +185,7 @@ final class SQLiteHost: @unchecked Sendable {
         // Nothing may open the file between the close and the unlink: that connection would keep writing to a file
         // without a name, lost at the next launch.
         connectLock.withLock {
+            lock.withLock { deletions[name, default: 0] += 1 }
             if let connection = lock.withLock({ connections.removeValue(forKey: name) }) {
                 connection.queue.sync {
                     connection.closed = true
@@ -194,6 +197,8 @@ final class SQLiteHost: @unchecked Sendable {
             }
         }
     }
+
+    func generation(_ fullname: String) -> Int { lock.withLock { deletions[sanitized(fullname)] ?? 0 } }
 
     /// Official `DAL_UTILITY/GET_PARTITION_KEYS`: `[""]` when `<fullname>.db` exists, else the names of the `.db`
     /// files in every sub-directory of `<root>/<fullname>/`.
@@ -533,8 +538,9 @@ extension SQLiteHost {
         bridge.async("$znode.sqliteHost.open") { [self] args in
             guard let name = args.string(0) else { throw ZaloBridge.BridgeError(message: "open: missing fullname") }
             let version = (args.count > 1 ? args[1] as? NSNumber : nil)?.intValue
+            let generation = generation(name)      // read first: a deletion during the open must not go unnoticed
             let result = try await open(name, requestedVersion: version, sessional: args.bool(2) ?? false, owner: page)
-            return ["userVersion": result.userVersion, "migrate": result.migrate]
+            return ["userVersion": result.userVersion, "migrate": result.migrate, "generation": generation]
         }
         bridge.async("$znode.sqliteHost.migrated") { [self] args in
             if let name = args.string(0) { migrated(name, owner: page) }
@@ -542,6 +548,7 @@ extension SQLiteHost {
         }
         bridge.async("$znode.sqliteHost.exec") { [self] args in
             guard let name = args.string(0), let method = args.string(1) else { throw ZaloBridge.BridgeError(message: "exec: bad arguments") }
+            if let opened = args.int(3), opened != generation(name) { throw ZaloBridge.BridgeError(message: "OLAZ_REOPEN") }
             let statement = args.dict(2) ?? [:]
             switch method {
             case "run":

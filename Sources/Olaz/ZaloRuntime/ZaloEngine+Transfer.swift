@@ -13,8 +13,19 @@ extension ZaloEngine {
     func dismissTransfer() {
         // The adapter ignores the call (and re-posts the real state) if the phase moved on since the card was drawn.
         callChat("dismiss", transfer?.phase.adapterName, object: "__zaloTransfer")
-        transfer = nil
+        if isSyncing { transfer?.minimized = true } else { transfer = nil }
     }
+
+    /// Brings the card of a hidden sync back.
+    func showTransfer() {
+        callChat("show", object: "__zaloTransfer")
+        transfer?.minimized = false
+    }
+
+    /// The phone has been pinged, or history is arriving.
+    var isSyncing: Bool { transfer?.isRunning == true }
+    /// The transfer card covers the window.
+    var isTransferModal: Bool { transfer.map { !$0.minimized } ?? false }
 
     /// True when the official client allows a manual phone → PC sync right now (Settings ▸ "Đồng bộ tin nhắn"
     /// guards). Observable: backed by `TransferAvailability.shared`, so no stored property is needed here.
@@ -83,6 +94,7 @@ extension ZaloEngine {
             errorCode: errorCode,
             errorName: errorName,
             canRetry: json["canRetry"] as? Bool ?? false,
+            minimized: json["minimized"] as? Bool ?? false,
             officialTitle: text("officialTitle"),
             officialDescription: text("officialDescription"),
             officialSuggestion: text("officialSuggestion")
@@ -121,6 +133,8 @@ extension ZaloEngine {
             return "Zalo trên điện thoại đã ngừng phản hồi. Hãy mở Zalo trên điện thoại rồi thử lại."
         case "BATCH_TIMEOUT", "DOWNLOAD_TIMEOUT":
             return "Quá trình đồng bộ bị gián đoạn do quá thời gian chờ."
+        case "EXCEEDED_MAX_BATCH_FAIL", "PC_GET_NOISED_ID_FAILED":
+            return "Quá nhiều hội thoại không đồng bộ được nên Zalo đã dừng. Tin nhắn đã nhận vẫn được giữ; hãy thử lại sau."
         case "CLIENT_NOT_SUPPORT":
             return "Phiên bản Zalo trên điện thoại chưa hỗ trợ đồng bộ này."
         default:

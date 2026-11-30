@@ -8,7 +8,7 @@ struct OlazCommands: Commands {
     @AppStorage(OlazPrefs.setupPending) private var setupPending = false
 
     /// The main window is on screen and usable: signed in, past the first-run setup, and not behind the transfer overlay.
-    private var isReady: Bool { engine.phase == .ready && !setupPending && engine.transfer == nil }
+    private var isReady: Bool { engine.phase == .ready && !setupPending && !engine.isTransferModal }
 
     /// A conversation is open in a conversation-list destination (inspector, Hội thoại menu).
     private var hasConversation: Bool { isReady && shell.destination.isConversationList && shell.selection != nil }

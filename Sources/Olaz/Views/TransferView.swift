@@ -5,13 +5,13 @@ import SwiftUI
 /// Zalo client (`ZaloEngine.transfer`, see `transfer-adapter.js`); this view only renders it.
 ///
 /// Drop onto the main window: `.overlay { TransferOverlay() }` — renders nothing while
-/// `engine.transfer == nil`, so it never intercepts clicks in that case.
+/// there is no transfer or the user hid it, so it never intercepts clicks in that case.
 struct TransferOverlay: View {
     @Environment(ZaloEngine.self) private var engine
 
     var body: some View {
         ZStack {
-            if let state = engine.transfer {
+            if let state = engine.transfer, !state.minimized {
                 Color.black.opacity(0.32)
                     .ignoresSafeArea()
                     .contentShape(Rectangle())
@@ -22,7 +22,7 @@ struct TransferOverlay: View {
                     .transition(.scale(scale: 0.92).combined(with: .opacity))
             }
         }
-        .animation(.smooth(duration: 0.4), value: engine.transfer != nil)
+        .animation(.smooth(duration: 0.4), value: engine.isTransferModal)
     }
 }
 
@@ -397,6 +397,7 @@ extension MessageTransferState {
         case "downloading": "Đang tải dữ liệu từ điện thoại"
         case "decrypting": "Đang giải mã dữ liệu"
         case "restoring": "Đang khôi phục tin nhắn"
+        case "waitForNetwork": "Đang chờ mạng, sẽ tự tiếp tục khi có kết nối"
         default: "Đang đồng bộ"
         }
     }

@@ -93,7 +93,7 @@ final class ZaloEngine {
     /// Who is typing per conversation (display name), cleared after a few seconds.
     internal(set) var typing: [String: String] = [:]
     /// Phone → PC message transfer, nil when none is in progress / offered.
-    internal(set) var transfer: MessageTransferState?
+    internal(set) var transfer: MessageTransferState? { didSet { TransferGuard.update(transfer) } }
     /// Whether a manual phone → PC sync can start now (official `canSync` guards).
     internal(set) var canStartTransfer = false
     /// Official reason the sync can't start (e.g. `WORKER_NOT_READY`), nil when it can.

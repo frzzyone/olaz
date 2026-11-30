@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 
 struct OlazApp: App {
+    @NSApplicationDelegateAdaptor(OlazAppDelegate.self) private var delegate
     @State private var engine = ZaloEngine()
     @State private var shell = ShellModel()
 

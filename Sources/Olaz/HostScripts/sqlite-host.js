@@ -147,10 +147,24 @@
     const { connection, libMethod, statement: stmt } = data;
     const { fullname, version, sessional } = connection || {};
     if (!fullname || typeof fullname !== 'string') throw new Error('SQL_STATEMENT without a database');
-    const db = ensure(channel, fullname, version, sessional);
-    // Migration statements run while the handshake is open; everything else waits for it.
-    await (stmt && stmt.migrate ? db.opened : db.ready);
-    const result = await native('exec', [fullname, libMethod, stmt || {}]);
+    const exec = async () => {
+      const db = ensure(channel, fullname, version, sessional);
+      // Migration statements run while the handshake is open; everything else waits for it.
+      if (!(stmt && stmt.migrate)) await db.ready;
+      const opened = await db.opened;
+      try {
+        return await native('exec', [fullname, libMethod, stmt || {}, opened.generation]);
+      } catch (e) {
+        if (/OLAZ_REOPEN/.test(String((e && e.message) || e)) && dbs.get(fullname) === db) dbs.delete(fullname);
+        throw e;
+      }
+    };
+    let result;
+    try { result = await exec(); } catch (e) {
+      // Another page deleted the database: open it again, with its schema. A migration belongs to the open it started in.
+      if ((stmt && stmt.migrate) || !/OLAZ_REOPEN/.test(String((e && e.message) || e))) throw e;
+      result = await exec();
+    }
     return { result: libMethod === 'get' && (result === null || result === undefined) ? undefined : result };
   };
   const utility = async (data) => {

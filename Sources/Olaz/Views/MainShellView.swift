@@ -97,7 +97,7 @@ struct MainShellView: View {
         }
         // The switcher goes below `disabled` so it is inert during a transfer too.
         .overlay { QuickSwitcher() }
-        .disabled(engine.transfer != nil)
+        .disabled(engine.isTransferModal)
         .overlay { TransferOverlay() }
         .conversationPrompts(engine: engine) { id in if shell.selection == id { engine.openConversation(id) } }
         .conversationToast(engine: engine)
