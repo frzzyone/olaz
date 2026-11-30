@@ -73,7 +73,14 @@ final class FingerprintProxy {
     /// Events for open websockets, by session id ("w<NetworkProxy id>").
     private var webSocketHandlers: [String: ((WSEvent) -> Void)] = [:]
 
-    private init() {}
+    private let helperOverride: URL?
+    private let socketDirectoryOverride: URL?
+
+    /// The app uses `shared`; tests run their own with a stand-in helper.
+    init(helper: URL? = nil, socketDirectory: URL? = nil) {
+        helperOverride = helper
+        socketDirectoryOverride = socketDirectory
+    }
 
     // MARK: Lifecycle
 
@@ -121,12 +128,12 @@ final class FingerprintProxy {
     }
 
     private func start() async -> Connection? {
-        guard let helper = helperURL else {
+        guard let helper = helperOverride ?? helperURL else {
             fpLog.notice("fingerprint helper not bundled — requests use URLSession")
             return nil
         }
-        let socketDirectory = URL(fileURLWithPath: ZaloPlatform.defaultUserData.path) // …/Olaz/ZaloData
-            .deletingLastPathComponent()                                          // …/Olaz
+        let socketDirectory = socketDirectoryOverride
+            ?? ZaloPlatform.defaultUserData.deletingLastPathComponent() // …/Olaz/ZaloData → …/Olaz
         try? FileManager.default.createDirectory(at: socketDirectory, withIntermediateDirectories: true)
         sweepStaleSockets(in: socketDirectory)
         let socketPath = socketDirectory

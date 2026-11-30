@@ -1,0 +1,111 @@
+import AppKit
+import Network
+import Testing
+@testable import Olaz
+
+/// A stand-in fingerprint helper: a Perl script that speaks the socket protocol and logs every command it reads.
+/// `reply` runs per command with `$cmd $id $rest` and `out(...)`; WSSEND payloads are read into `$data`.
+@MainActor
+struct FakeHelper {
+    let directory: URL
+    let proxy: FingerprintProxy
+
+    init(_ reply: String = "", raw: String? = nil) throws {
+        directory = FileManager.default.temporaryDirectory.appendingPathComponent("fp" + UUID().uuidString.prefix(6))
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let script = raw ?? """
+            #!/usr/bin/perl
+            use strict; use IO::Socket::UNIX; use Socket; use Time::HiRes 'sleep';
+            open(my $log, '>>', '\(directory.path)/log'); $log->autoflush(1);
+            print $log "START $$\\n";
+            my $server = IO::Socket::UNIX->new(Type => SOCK_STREAM, Local => $ARGV[1], Listen => 1) or die;
+            our $c = $server->accept; $c->autoflush(1);
+            sub out { print $c @_ }
+            while (defined(my $line = <$c>)) {
+              chomp $line; our ($cmd, $id, $rest) = split / /, $line, 3; our $data = '';
+              if ($cmd eq 'HELLO') { out("OK 1 fake\\n"); next }
+              if ($cmd eq 'WSSEND') { my (undef, $n) = split / /, $rest; read($c, $data, $n) }
+              print $log "$cmd $id " . ($cmd eq 'WSSEND' ? substr($data, 0, 8) : substr($rest // '', 0, 300)) . "\\n";
+              \(reply)
+            }
+            """
+        let helper = directory.appendingPathComponent("h")
+        try script.write(to: helper, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
+        proxy = FingerprintProxy(helper: helper, socketDirectory: directory)
+    }
+
+    var log: [String] {
+        let text = (try? String(contentsOf: directory.appendingPathComponent("log"), encoding: .utf8)) ?? ""
+        return text.split(separator: "\n").map(String.init)
+    }
+
+    func logged(_ prefix: String) -> [String] { log.filter { $0.hasPrefix(prefix) } }
+
+    func stop() {
+        proxy.shutdown()
+        for line in logged("START ") { if let pid = pid_t(line.dropFirst(6)) { kill(pid, SIGKILL) } }
+        try? FileManager.default.removeItem(at: directory)
+    }
+}
+
+@MainActor
+func eventually(_ seconds: Double = 5, _ condition: () -> Bool) async -> Bool {
+    let deadline = Date().addingTimeInterval(seconds)
+    while Date() < deadline {
+        if condition() { return true }
+        try? await Task.sleep(for: .milliseconds(20))
+    }
+    return condition()
+}
+
+/// Counts the requests that reach a local HTTP server.
+final class CountingServer: @unchecked Sendable {
+    private let listener: NWListener
+    private let lock = NSLock()
+    private var seen: [String] = []
+    var requests: [String] { lock.withLock { seen } }
+    var port: UInt16 { listener.port?.rawValue ?? 0 }
+
+    init() async throws {
+        listener = try NWListener(using: .tcp, on: .any)
+        listener.newConnectionHandler = { [self] connection in
+            connection.start(queue: .global())
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, _, _ in
+                self.lock.withLock { self.seen.append(String(decoding: data ?? Data(), as: UTF8.self)) }
+                connection.send(content: Data("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nhi".utf8),
+                                completion: .contentProcessed { _ in connection.cancel() })
+            }
+        }
+        listener.start(queue: .global())
+        while port == 0 { try await Task.sleep(for: .milliseconds(10)) }
+    }
+
+    deinit { listener.cancel() }
+}
+
+@MainActor
+@Suite(.serialized, .timeLimit(.minutes(2)))
+struct NetworkHardeningTests {
+    static let head = #"out("RESHEAD $id {\"status\":200,\"headers\":[[\"Content-Length\",\"1000\"]]}\nCHUNK $id 3\nabc");"#
+
+    // MARK: 3.2 Frames
+
+    @Test func largeResponseIsParsedInLinearTime() async throws {
+        let helper = try FakeHelper("""
+            if ($cmd eq 'REQ') {
+              out('RES ' . $id . ' {"status":200,"bodyB64":"', 'QUFB' x 11184810, '"}', "\\n");
+              out("WSMSG w1 text 2\\nhi");
+            }
+            """)
+        defer { helper.stop() }
+        #expect(await helper.proxy.ready(seconds: 5))
+        var frames = 0
+        helper.proxy.setWebSocketHandler(id: 1) { _ in frames += 1 }
+        let start = ContinuousClock.now
+        let response = try await helper.proxy.perform(.init(url: URL(string: "http://127.0.0.1:1/")!))
+        #expect(response.body.count == 33_554_430)
+        #expect(ContinuousClock.now - start < .seconds(20)) // a quadratic scan takes minutes
+        #expect(await eventually { frames == 1 })
+    }
+}

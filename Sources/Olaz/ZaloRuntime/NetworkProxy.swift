@@ -26,6 +26,8 @@ final class NetworkProxy: NSObject, WKScriptMessageHandlerWithReply {
     private let userAgent: String
     private var sockets: [Int: LiveSocket] = [:]
     weak var webView: WKWebView?
+    /// Replaced by tests.
+    var fingerprint: FingerprintProxy = .shared
 
     /// Optional observer for diagnostics (method, url, status).
     var onRequestCompleted: ((String, URL, Int) -> Void)?
@@ -150,7 +152,7 @@ final class NetworkProxy: NSObject, WKScriptMessageHandlerWithReply {
         // The fingerprint helper first: Chromium 108's TLS + HTTP/2 instead of Apple's.
         // Only helper-unavailability falls through to URLSession; an upstream failure is a
         // real answer (retrying it on the other stack would change the fingerprint).
-        if await FingerprintProxy.shared.ready(seconds: 3) {
+        if await fingerprint.ready(seconds: 3) {
             do {
                 return try await performViaHelper(request: request, url: url)
             } catch FingerprintProxy.Error.unavailable, FingerprintProxy.Error.connectionLost {
@@ -218,7 +220,7 @@ final class NetworkProxy: NSObject, WKScriptMessageHandlerWithReply {
         }
         helperRequest.headers = headers
 
-        let response = try await FingerprintProxy.shared.perform(helperRequest)
+        let response = try await fingerprint.perform(helperRequest)
         Self.storeCookies(from: response.head.headers, url: url)
         var responseHeaders: [String: String] = [:]
         for (name, value) in response.head.headers {
@@ -409,7 +411,7 @@ final class NetworkProxy: NSObject, WKScriptMessageHandlerWithReply {
         // The fingerprint helper (Chromium's TLS on the upgrade) when it is up; a short wait
         // covers the engine-boot race where the page's first socket opens while it starts.
         Task {
-            if await FingerprintProxy.shared.ready(seconds: 3) {
+            if await fingerprint.ready(seconds: 3) {
                 self.openSocketViaHelper(id: id, url: url, protocols: protocols)
             } else {
                 self.openSocketViaURLSession(id: id, url: url, protocols: protocols)
@@ -438,27 +440,27 @@ final class NetworkProxy: NSObject, WKScriptMessageHandlerWithReply {
         guard sockets[id] == nil else { return }
         let headers = webSocketUpgradeHeaders(url: url)
         sockets[id] = .helper
-        FingerprintProxy.shared.setWebSocketHandler(id: id) { [weak self] event in
+        fingerprint.setWebSocketHandler(id: id) { [weak self] event in
             self?.handleHelperSocketEvent(id, event)
         }
         Task {
             do {
-                let negotiated = try await FingerprintProxy.shared.webSocketOpen(id: id, url: url, headers: headers, protocols: protocols)
-                guard case .helper? = sockets[id] else { FingerprintProxy.shared.webSocketClose(id: id); return }
+                let negotiated = try await fingerprint.webSocketOpen(id: id, url: url, headers: headers, protocols: protocols)
+                guard case .helper? = sockets[id] else { fingerprint.webSocketClose(id: id); return }
                 openedSockets.insert(id)
                 socketTrace?("ws#\(id) helper handshake ok (protocol \(negotiated))")
                 emit(id, "open", ["protocol": negotiated])
             } catch let FingerprintProxy.Error.requestFailed(message, _) {
                 // The upstream refused the upgrade: a real result, like a failed URLSession handshake.
                 sockets.removeValue(forKey: id)
-                FingerprintProxy.shared.removeWebSocketHandler(id: id)
+                fingerprint.removeWebSocketHandler(id: id)
                 socketTrace?("ws#\(id) helper open failed: \(message.prefix(120))")
                 emit(id, "error", [:])
                 emit(id, "close", ["code": 1006, "reason": "", "wasClean": false])
             } catch {
                 // The helper went away mid-open: fall back for this socket.
                 guard case .helper? = sockets[id] else { return }
-                FingerprintProxy.shared.removeWebSocketHandler(id: id)
+                fingerprint.removeWebSocketHandler(id: id)
                 sockets.removeValue(forKey: id)
                 socketTrace?("ws#\(id) helper unavailable at open — URLSession")
                 openSocketViaURLSession(id: id, url: url, protocols: protocols)
@@ -541,11 +543,11 @@ final class NetworkProxy: NSObject, WKScriptMessageHandlerWithReply {
         switch socket {
         case .helper:
             if let text = body["text"] as? String {
-                FingerprintProxy.shared.webSocketSend(id: id, text: text)
+                fingerprint.webSocketSend(id: id, text: text)
             } else {
                 let data = Data(base64Encoded: body["data"] as? String ?? "") ?? Data()
                 traceFrame(id, "out", data)
-                FingerprintProxy.shared.webSocketSend(id: id, data: data)
+                fingerprint.webSocketSend(id: id, data: data)
             }
         case .urlSession(let task):
             let message: URLSessionWebSocketTask.Message
@@ -569,8 +571,8 @@ final class NetworkProxy: NSObject, WKScriptMessageHandlerWithReply {
         switch socket {
         case .helper:
             // Drop the handler first so the helper's WSCLOSED echo is not re-emitted.
-            FingerprintProxy.shared.removeWebSocketHandler(id: id)
-            FingerprintProxy.shared.webSocketClose(id: id, code: code)
+            fingerprint.removeWebSocketHandler(id: id)
+            fingerprint.webSocketClose(id: id, code: code)
         case .urlSession(let task):
             task.cancel(with: URLSessionWebSocketTask.CloseCode(rawValue: code) ?? .normalClosure,
                         reason: (body["reason"] as? String).map { Data($0.utf8) })
@@ -582,8 +584,8 @@ final class NetworkProxy: NSObject, WKScriptMessageHandlerWithReply {
         for (id, socket) in sockets {
             switch socket {
             case .helper:
-                FingerprintProxy.shared.removeWebSocketHandler(id: id)
-                FingerprintProxy.shared.webSocketClose(id: id, code: 1001)
+                fingerprint.removeWebSocketHandler(id: id)
+                fingerprint.webSocketClose(id: id, code: 1001)
             case .urlSession(let task):
                 task.cancel(with: .goingAway, reason: nil)
             }

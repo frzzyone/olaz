@@ -16,6 +16,9 @@ final class FingerprintProxyTests: XCTestCase {
         return FileManager.default.isExecutableFile(atPath: dev.path) ? dev : nil
     }()
 
+    /// Not `shared`: its socket is in the user's real data directory.
+    private static let proxy = FingerprintProxy(helper: helperURL, socketDirectory: FileManager.default.temporaryDirectory)
+
     /// A tiny local HTTP server: one response per request, served from a queue.
     private final class LocalHTTPServer: @unchecked Sendable {
         let listener: NWListener
@@ -280,10 +283,10 @@ final class FingerprintProxyTests: XCTestCase {
 
     /// A started proxy (helper process + one connection), like the app uses.
     private func startedProxy() async throws -> FingerprintProxy {
-        guard await FingerprintProxy.shared.ready(seconds: 10) else {
+        guard await Self.proxy.ready(seconds: 10) else {
             throw XCTSkip("fingerprint helper did not become ready")
         }
-        return .shared
+        return Self.proxy
     }
 
     override func setUp() async throws {

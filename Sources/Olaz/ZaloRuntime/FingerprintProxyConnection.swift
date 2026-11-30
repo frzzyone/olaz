@@ -30,6 +30,8 @@ extension FingerprintProxy {
 
         /// Bytes read but not yet parsed.
         private var buffer = Data()
+        /// How much of `buffer` holds no newline: a long line arrives in thousands of reads.
+        private var scanned = 0
         /// A binary payload in progress: its owning frame id and remaining byte count.
         private var expectedBinary: (id: String, remaining: Int)?
         private var wsMessageKind: [String: String] = [:]
@@ -108,7 +110,11 @@ extension FingerprintProxy {
                     deliverBinary(expected.id, piece, complete: complete)
                     continue
                 }
-                guard let newline = buffer.firstIndex(of: 0x0A) else { return }
+                guard let newline = buffer[(buffer.startIndex + scanned)...].firstIndex(of: 0x0A) else {
+                    scanned = buffer.count
+                    return
+                }
+                scanned = 0
                 let line = String(decoding: buffer[buffer.startIndex..<newline], as: UTF8.self)
                 buffer.removeSubrange(buffer.startIndex...newline)
                 guard handleLine(line) else {
