@@ -25,6 +25,7 @@ enum TransferGuard {
         alert.informativeText = "Nếu thoát bây giờ, quá trình đồng bộ sẽ bị gián đoạn."
         alert.addButton(withTitle: "Tiếp tục đồng bộ")
         alert.addButton(withTitle: "Thoát").hasDestructiveAction = true
+        NSApp.activate()                // quitting from the Dock does not bring the window forward
         return alert.runModal() == .alertSecondButtonReturn
     }
 }

@@ -87,11 +87,11 @@ import Testing
         #expect(h.shown == "nothing")
     }
 
-    @Test(arguments: ["fail(1116)", "m2.running = false; ui.setState({screen: SC.SyncSuccess}); fire('c')"])
-    func resultOfAHiddenSyncIsShown(_ end: String) {
+    @Test(arguments: [("fail(1116)", "failed:EXCEEDED_MAX_BATCH_FAIL"), ("m2.running = false; ui.setState({screen: SC.SyncSuccess}); fire('c')", "finished")])
+    func resultOfAHiddenSyncIsShown(_ end: String, _ expected: String) {
         let h = Harness()
         h.run("manual(); begin('SyncingOtherMessages'); window.__zaloTransfer.dismiss('transferring'); tick(100); \(end); tick(100)")
-        #expect(["failed:EXCEEDED_MAX_BATCH_FAIL", "finished"].contains(h.shown))
+        #expect(h.shown == expected)
     }
 
     @Test func theNextSyncIsNotHidden() {
@@ -185,8 +185,11 @@ import Testing
 
     @Test func rejectionOfAnEarlierStartDoesNotTouchALaterOne() {
         let h = Harness()
-        h.run("var reject; tick(600); onSync = function () { return new Promise(function (a, b) { reject = b; }); }; window.__zaloTransfer.start(); begin('SyncGuideOpenMobile'); fail(1106); tick(100); onSync = null; window.__zaloTransfer.respond(true, 'failed'); begin('SyncingOtherMessages'); reject(new Error('x'))")
+        // The later start has shown nothing yet, so only its identity protects it.
+        h.run("var reject; tick(600); onSync = function () { return new Promise(function (a, b) { reject = b; }); }; window.__zaloTransfer.start(); begin('SyncGuideOpenMobile'); fail(1106); tick(100); onSync = null; ui.state = {screen: 0}; window.__zaloTransfer.respond(true, 'failed'); tick(100); reject(new Error('x'))")
         h.run("tick(100)")
+        #expect(h.shown == "nothing")
+        h.run("begin('SyncingOtherMessages')")
         #expect(h.shown == "transferring/otherMessages")
     }
 
@@ -195,6 +198,69 @@ import Testing
         h.run("var reject; tick(600); onSync = function () { return new Promise(function (a, b) { reject = b; }); }; window.__zaloTransfer.start(); begin('SyncingOtherMessages'); reject(new Error('x'))")
         h.run("tick(100)")
         #expect(h.shown == "transferring/otherMessages")
+    }
+
+    /// The official client takes a moment before it runs, and shows no progress screen at all.
+    @Test func slowStartWithoutScreensIsFollowedToItsEnd() {
+        let h = Harness()
+        h.run("manual(); tick(2000); m2.running = true; tick(2000)")     // seen by the periodic check
+        #expect(h.shown.hasPrefix("transferring"))
+        h.run("tick(60000)"); #expect(h.shown.hasPrefix("transferring"))
+        h.run("m2.running = false; ui.state = {screen: 0}; fire('b', {errorCode: 1116}); tick(100)")
+        #expect(h.shown == "failed:EXCEEDED_MAX_BATCH_FAIL")
+    }
+
+    @Test(arguments: [50, 1000, 14000])
+    func startThatFailsAMomentLaterKeepsItsReason(_ delay: Int) {
+        let h = Harness()
+        h.run("manual(); tick(\(delay)); fire('a'); fail(1106); tick(100)")
+        #expect(h.shown == "failed:NO_NETWORK")
+    }
+
+    /// After a result the user saw, a sync the official client runs by itself is none of their business.
+    @Test(arguments: ["fail(1106)", "m2.running = false; ui.setState({screen: SC.SyncSuccess}); fire('c')"])
+    func backgroundSyncAfterAResultStaysSilent(_ end: String) {
+        let h = Harness()
+        h.run("manual(); begin('SyncGuideOpenMobile'); \(end); tick(100); m2.src = 12; ui.state = {screen: 0}; begin('SyncingOtherMessages'); tick(2000)")
+        #expect(h.shown == "nothing")
+        h.run("fail(1116); tick(20000)")
+        #expect(h.shown == "nothing")
+    }
+
+    /// Retry while such a sync runs: it cannot start, so the card stays instead of vanishing or following the wrong sync.
+    @Test func retryDuringABackgroundSyncKeepsTheCard() {
+        let h = Harness()
+        h.run("manual(); begin('SyncGuideOpenMobile'); fail(1106); tick(100); m2.src = 12; m2.running = true; ui.setState({screen: SC.SyncingOtherMessages}); window.__zaloTransfer.respond(true, 'failed'); tick(100)")
+        #expect(h.shown == "failed:NO_NETWORK")
+        #expect(h.calls == "sync:6")
+    }
+
+    /// A quick success that was closed must not turn into a failure when the launch check comes round.
+    @Test func launchCheckDoesNotFireAfterAResult() {
+        let h = Harness()
+        h.run("manual(); begin('SyncingOtherMessages'); m2.running = false; ui.state = {screen: 0}; fire('c'); tick(1000); window.__zaloTransfer.dismiss('finished'); tick(1000)")
+        #expect(h.shown == "nothing")
+        h.run("tick(60000)")
+        #expect(h.shown == "nothing")
+        #expect(!h.text("JSON.stringify(posts)").contains("failed"))
+    }
+
+    @Test func userCancelReportedByTheOfficialClientIsNotAFailure() {
+        let h = Harness()
+        h.run("manual(); begin('SyncGuideOpenMobile'); m2.running = false; ui.state = {screen: 0}; fire('b', {errorCode: 1006}); tick(60000)")
+        #expect(h.shown == "nothing")
+    }
+
+    /// The check after 15 seconds belongs to its own start.
+    @Test func launchCheckOfACancelledStartDoesNotFire() {
+        let h = Harness()
+        h.run("manual(); tick(1000); begin('SyncGuideOpenMobile'); window.__zaloTransfer.respond(false, 'waitingForPhone'); tick(100); window.__zaloTransfer.start(); tick(14500)")
+        #expect(h.shown == "nothing")
+        h.run("tick(1000)"); #expect(h.shown == "failed")
+        // Nor does it end the wait of the next start, which here takes 8 s to run and shows no screen.
+        let other = Harness()
+        other.run("manual(); tick(10000); begin('SyncGuideOpenMobile'); window.__zaloTransfer.respond(false, 'waitingForPhone'); tick(100); window.__zaloTransfer.start(); tick(8000); m2.running = true; tick(2000)")
+        #expect(other.shown.hasPrefix("transferring"))
     }
 
     @Test func backgroundSyncsStaySilent() {

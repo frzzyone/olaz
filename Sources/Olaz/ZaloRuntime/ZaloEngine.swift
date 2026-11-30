@@ -373,6 +373,7 @@ final class ZaloEngine {
             mainProcess?.pageDidStartLoading()
         case .ended:
             mainProcess?.pageDidEnd()
+            transfer = nil      // the page that drove it is gone; the next one posts its own
             // The page that asked is gone: its confirms can no longer be answered.
             dropComposerConfirms()
         case .finishedLoading(let page):

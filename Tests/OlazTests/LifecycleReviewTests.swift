@@ -113,6 +113,7 @@ struct LifecycleReviewTests {
         let sqlite = try #require(process.sqlite)
         Task { waiting.result = .success(try await sqlite.open("m", requestedVersion: 5, sessional: false).migrate) }
         // A navigation that starts but is stopped leaves the page alive: it still owns its migration.
+        harness.host.webView(harness.host.webView, didStartProvisionalNavigation: nil)
         harness.host.load(.login, query: [:])
         harness.host.webView.stopLoading()
         try await Task.sleep(for: .milliseconds(400))

@@ -10,6 +10,7 @@ struct SidebarAccountFooter: View {
 
     private var statusText: String {
         guard syncing else { return "Đã kết nối" }
+        if engine.transfer?.stage == "waitForNetwork" { return "Đang chờ mạng…" }
         if let progress = engine.transfer?.progress { return "Đang đồng bộ… \(Int((progress * 100).rounded()))%" }
         return "Đang đồng bộ…"
     }

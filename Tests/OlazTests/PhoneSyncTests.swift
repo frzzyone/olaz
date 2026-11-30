@@ -63,6 +63,19 @@ struct PhoneSyncTests {
         #expect(quit(false) == .terminateNow && asked == 2)
     }
 
+    /// The page went away (crash, reload): its sync cannot be shown or controlled, and must not hold the Mac awake.
+    @Test func theEndOfThePageEndsWhatItShowed() async throws {
+        let harness = try HostHarness(files: ["index.html": "<script>window.seen={main:{}}</script>"])
+        defer { harness.host.shutdown() }
+        let engine = ZaloEngine()
+        engine.adopt(host: harness.host, mainProcess: ZaloMainProcess(platform: ZaloPlatform(appVersion: "0", userData: FileManager.default.temporaryDirectory.appendingPathComponent("olaz-sync-\(UUID())"))))
+        _ = try await harness.load(expecting: ["main"])
+        engine.handleTransfer(state: state("transferring"))
+        #expect(engine.isTransferModal && TransferGuard.isHoldingAwake)
+        harness.host.webViewWebContentProcessDidTerminate(harness.host.webView)
+        #expect(engine.transfer == nil && !TransferGuard.isHoldingAwake)
+    }
+
     // MARK: Store
 
     /// Two pages, as in the app: one deletes a database the other has open.

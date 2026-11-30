@@ -262,9 +262,9 @@
           });
           emit('types', { media, myCloud: myTypes });
           emit('conversations', hiddenReady() ? buildConversations(u.usageByConversation) : []);
-          hiddenShown = hiddenReady();
-          emit('hiddenLookup', hiddenShown);
+          emit('hiddenLookup', hiddenReady());
         }
+        hiddenShown = hiddenReady();     // also without usage figures, or the timer below would fetch every 3 s
         emit('settings', settingsSnapshot());
         emit('loaded', true);
       } catch (e) { diag('publish failed: ' + errName(e)); }

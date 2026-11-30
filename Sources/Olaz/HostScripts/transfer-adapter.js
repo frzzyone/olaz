@@ -125,7 +125,7 @@
     return out;
   };
 
-  const sess = { visible: false, minimized: false, held: null, heldTimer: null, confirmed: false, launch: 0, launchTimer: null };
+  const sess = { visible: false, minimized: false, held: null, heldTimer: null, confirmed: false, launch: 0, launchTimer: null, launching: false };
   let enums = null;
   let missingEnums = null;
   let ctl = null, ui2 = null, ui1 = null, m2 = null, m1 = null;
@@ -206,7 +206,7 @@
       if (SILENT_SOURCES.has(out.source || '')) return null;
       sess.visible = true;
       out.minimized = sess.minimized;
-    } else if (!out && !running) {
+    } else if (!out && !running && !sess.launching) {
       sess.visible = false;
       sess.minimized = false;
     }
@@ -350,7 +350,7 @@
     }
     schedule();
   };
-  const resetSession = () => { clearTimeout(sess.heldTimer); clearTimeout(sess.launchTimer); sess.launch++; sess.held = null; sess.visible = false; sess.minimized = false; sess.confirmed = false; };
+  const resetSession = () => { clearTimeout(sess.heldTimer); clearTimeout(sess.launchTimer); sess.launch++; sess.launching = false; sess.held = null; sess.visible = false; sess.minimized = false; sess.confirmed = false; };
 
   // ---- hooks -----------------------------------------------------------------------------------
   const wrap = (obj, name) => {
@@ -360,6 +360,8 @@
     wrapped.__olaz = true;
     obj[name] = wrapped;
   };
+  // The official client reported how the run ended: the check after the launch has nothing left to find.
+  const settled = () => { clearTimeout(sess.launchTimer); sess.launching = false; };
   const errorCodeOf = (ev) => safe(() => (typeof ev.getErrorCode === 'function' ? ev.getErrorCode() : ev.errorCode), undefined);
   const listen = (mod, version) => {
     if (!mod || typeof mod.addEventListener !== 'function' || mod.__olazTransfer) return;
@@ -368,15 +370,19 @@
     mod.addEventListener(E.ON_START, () => {
       // A new sync run: drop any previous result.
       clearTimeout(sess.heldTimer); sess.held = null; sess.confirmed = false; sess.minimized = false;
+      // What the user saw of an earlier run says nothing about this one; the official client also starts syncs by itself.
+      if (!sess.launching) sess.visible = false;
       schedule();
     });
     if (E.ON_SYNCING) mod.addEventListener(E.ON_SYNCING, () => { sess.confirmed = true; schedule(); });
     mod.addEventListener(E.ON_SUCCESS, () => {
+      settled();
       if (!sess.visible) { schedule(); return; }
       hold(base('finished', null, { progress: 1, stageProgress: 1, source: version === 2 ? currentSource() : null }));
     });
     mod.addEventListener(E.ON_FAILED, (ev) => {
       const code = errorCodeOf(ev);
+      settled();
       if (code === CODE_USER_CANCELLED) { resetSession(); schedule(); return; }  // user cancelled: nothing to show
       if (!sess.visible) { schedule(); return; }                                    // silent background failure
       hold(failedState(code));
@@ -414,13 +420,14 @@
   const launch = (label, fn) => {
     resetSession();
     sess.visible = true;
+    sess.launching = true;   // it may take a moment before anything runs or shows
     const id = sess.launch;
     const failed = () => {
       diag(label + ' failed');
       // Not a cancelled or later run, and not over a result the official client already reported.
       if (sess.launch === id && !sess.held && !isRunning()) { sess.visible = true; hold(failedState(null)); }
     };
-    sess.launchTimer = setTimeout(() => { if (!safe(compute, null)) failed(); }, LAUNCH_TIMEOUT_MS);
+    sess.launchTimer = setTimeout(() => { sess.launching = false; if (!safe(compute, null)) failed(); }, LAUNCH_TIMEOUT_MS);
     let result;
     try { result = fn(); } catch { failed(); return; }
     if (result && typeof result.then === 'function') result.then(undefined, failed);
@@ -480,7 +487,11 @@
         case 'failed':
           if (accept) {
             // The official client may have gone on since the card was drawn: never a second sync beside it.
-            if (isRunning()) { resetSession(); sess.visible = true; break; }
+            if (isRunning()) {
+              // One it started by itself is not the user's: the card stays until that is over.
+              if (!SILENT_SOURCES.has(currentSource() || '')) { resetSession(); sess.visible = true; }
+              break;
+            }
             launch('retry', () => (v2() ? m2.sync(SRC.RETRY_ON_FAILED_POPUP) : (m1.retry ? m1.retry() : m1.sync())));
           } else { this.dismiss(); }
           break;
