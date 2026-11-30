@@ -586,7 +586,11 @@ actor MediaLoader {
 
     private func helperHeaders(base: [String: String], url: URL, flavour: RequestFlavour) -> [(String, String)] {
         var ordered: [(String, String)] = Self.sanitizedHeaders(base, for: url).map { ($0.key, $0.value) }
-        let defaults = Self.clientHeaders(flavour)
+        var defaults = Self.clientHeaders(flavour)
+        // Not in `clientHeaders`, which also serves a client that sets its own. Left out, Go's defaults go on the wire;
+        // the helper decodes what this Accept-Encoding asks for.
+        defaults["User-Agent"] = ClientFingerprint.userAgent
+        defaults["accept-encoding"] = ClientFingerprint.acceptEncoding
         let present = Set(ordered.map { $0.0.lowercased() })
         ordered.append(contentsOf: defaults.filter { !present.contains($0.0.lowercased()) }.map { ($0.key, $0.value) })
         return ordered

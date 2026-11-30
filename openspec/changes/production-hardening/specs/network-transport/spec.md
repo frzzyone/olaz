@@ -91,8 +91,15 @@ A response SHALL only set cookies for its own host or a parent domain of it.
 - **WHEN** a response from another site sets a cookie for a Zalo domain
 - **THEN** the cookie is ignored
 
+### Requirement: Media requests carry the captured identity
+Image, file and cloud downloads made through the helper SHALL carry the captured User-Agent and Accept-Encoding, and SHALL be decoded.
+
+#### Scenario: Image or file
+- **WHEN** media is loaded through the helper
+- **THEN** the request carries the values recorded in `wire-fingerprint.md`, each once
+
 ### Requirement: Outgoing requests keep their fingerprint
-Reliability changes SHALL NOT alter request headers, header order or the TLS hello.
+Reliability changes SHALL NOT alter request headers, header order or the TLS hello. Only changes that bring a request closer to the capture may.
 
 #### Scenario: Before and after
 - **WHEN** the same request or socket upgrade is made before and after the change

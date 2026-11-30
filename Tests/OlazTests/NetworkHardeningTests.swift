@@ -439,6 +439,26 @@ struct NetworkHardeningTests {
         #expect(helper.logged("LIMITS").map { String($0.dropFirst(7)) } == ["0 60000 60000", "5000 0 30000", "0 124000 60000", "5000 0 30000", "900000 0 30000"])
     }
 
+    /// Image, file and header-authenticated requests carry the captured identity (`wire-fingerprint.md`), each header once.
+    @Test func mediaRequestsCarryTheCapturedIdentity() async throws {
+        let helper = try FakeHelper(#"if ($cmd eq 'REQ') { print $log "FULL $rest\n"; out("ERR $id {\"status\":0,\"error\":\"request: timeout\"}\n") }"#)
+        defer { helper.stop() }
+        let loader = loader(helper), url = URL(string: "https://127.0.0.1:1/a.jpg")!
+        _ = try? await loader.data(for: url)
+        _ = try? await loader.localFile(for: url)
+        _ = try? await loader.downloadWithHeaders(url, headers: ["x-test": "k"], maxBytes: 1000)
+        let requests = helper.logged("FULL")
+        #expect(requests.count >= 3)
+        for line in requests {
+            let json = try #require(JSONSerialization.jsonObject(with: Data(line.dropFirst(5).utf8)) as? [String: Any])
+            let headers = try #require(json["headers"] as? [[String]])
+            func values(_ name: String) -> [String] { headers.filter { $0[0].lowercased() == name }.map { $0[1] } }
+            #expect(values("accept-encoding") == [ClientFingerprint.acceptEncoding])
+            #expect(values("user-agent") == [ClientFingerprint.userAgent])
+            #expect(values("sec-ch-ua") == [ClientFingerprint.secCHUA])
+        }
+    }
+
     /// A helper that answered at first and then hangs is replaced; what it held fails once and is not sent again.
     @Test func hungHelperIsReplaced() async throws {
         let helper = try FakeHelper("""

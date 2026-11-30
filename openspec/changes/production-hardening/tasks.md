@@ -35,6 +35,7 @@ Tests run with Xcode 27 and never contact live services. Each task's test must b
 
 - [x] 3.9 No total limit on page requests that name none. Verify: Go and Swift tests, and a 75 s response completes
 - [x] 3.10 Replace a helper that stops answering. Verify: stopped-process test
+- [x] 3.12 Captured User-Agent and Accept-Encoding on media requests. Verify: header test, and decoding through the real helper
 - [x] 3.11 Settle the tasks of an ended page. Verify: `SharedWorkerRouterTests`
 
 ## 4. Content and sending
@@ -42,7 +43,7 @@ Tests run with Xcode 27 and never contact live services. Each task's test must b
 - [x] 4.1 One-pass bounded placeholders. Verify: nested payload stays small
 - [x] 4.2 Safe link schemes. Verify: scheme table
 - [x] 4.3 Mention deletion and clamped totals. Verify: crash tests
-- [ ] 4.4 Fail-closed protections, and delete confirmation. Verify: missing-module tests
+- [x] 4.4 Fail-closed protections, and delete confirmation. Verify: missing-module tests
 - [x] 4.5 Hidden chats per account. Verify: foreign-key test
 - [x] 4.6 Send isolation and late settlement. Verify: fake-clock tests
 - [x] 4.7 Drafts per conversation. Verify: test

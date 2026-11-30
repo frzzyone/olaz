@@ -35,11 +35,15 @@ Deleting or replacing text at a mention SHALL remove the whole mention without r
 - **THEN** the mention is removed and the app keeps running
 
 ### Requirement: Protections fail closed
-When the official check for protected content is missing or does not answer, copying, forwarding and sending protected content SHALL be refused.
+When the official check for protected content is missing or does not answer, copying and forwarding messages and sending attachments to a group SHALL be refused. Text messages and reminders SHALL NOT depend on that check.
 
 #### Scenario: Check missing
 - **WHEN** the privacy check cannot be found or times out
 - **THEN** the action is refused
+
+#### Scenario: Text while the check is missing
+- **WHEN** the check cannot be found and the user sends text
+- **THEN** it is handed to the official client, which applies its own rules
 
 ### Requirement: A screenshot sends only itself
 Sending a screenshot SHALL send only an image placed on the pasteboard after that capture began.

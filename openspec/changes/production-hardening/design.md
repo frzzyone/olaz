@@ -12,7 +12,7 @@ Upstream PR #21 fixes some of these. It is not merged: it removes the ALPS exten
 
 **Non-Goals:**
 
-- **Existing wire differences.** Media requests send `User-Agent: Go-http-client/1.1` and Go's `Accept-Encoding`, and header order varies per launch. Both differ from `wire-fingerprint.md`. Changing them changes what Zalo sees, so it is the owner's decision.
+- **Header order.** It varies per launch on some paths. Whether the capture's listing is the real order is unknown, so none is imposed. (The User-Agent and Accept-Encoding of media requests, which were Go's defaults, are fixed.)
 - **Auto-update, kill switch, crash reports, Intel build.** They need hosting, keys, or product decisions.
 - **Archive hash pinning and runtime rollback.** Pinning needs the official archive's hash, and there is no official archive here. Rollback builds on it.
 
@@ -24,6 +24,7 @@ Upstream PR #21 fixes some of these. It is not merged: it removes the ALPS exten
 - **Dead connections:** restart the helper on wake and on path change rather than sending HTTP/2 pings, which would change the wire.
 - **Console log:** accept only lines our own scripts post with a marker that page text cannot produce.
 - **Installer fallback:** a typed HTTP status, not message matching.
+- **Protections:** text does not fail closed. If an update renames the check, failing closed would stop every message, and the official client and server still apply their own rules.
 - **Single instance:** an advisory lock held for the process lifetime, so a crash releases it.
 
 ## Risks / Trade-offs
@@ -36,7 +37,6 @@ Upstream PR #21 fixes some of these. It is not merged: it removes the ALPS exten
 
 Found by the implementers or while merging, and not fixed by the tasks above:
 
-- Text sends and 1-to-1 reminders do not refuse when the protection check is missing (task 4.4 stays open).
 - Keyboard and accessibility changes are checked by reading the source only (task 4.9 stays open).
 - The shared settings cache is partly fixed: writes are merged, reads can be stale.
 - Phone sync has its own list of defects and no adapter tests.

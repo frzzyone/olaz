@@ -57,7 +57,8 @@ instead of hardcoding it, so a newer runtime keeps reporting its own version.
 `<img>` (no-cors) adds `accept: image/webp,image/apng,image/*,*/*;q=0.8`,
 `sec-fetch-dest: image`, `sec-fetch-mode: no-cors` instead of the XHR values;
 the rest of the header set is the same. `MediaLoader` mirrors the two flavours
-(`RequestFlavour.image` / `.cors`).
+(`RequestFlavour.image` / `.cors`). Requests through the helper name the User-Agent and
+Accept-Encoding themselves: without them Go's own defaults go on the wire.
 
 ## What Olaz does about the rest
 
