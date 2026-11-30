@@ -321,7 +321,7 @@
   const infoText = (p) => {
     if (!p || typeof p !== 'object') return '';
     const msg = p.msg;
-    const s = (msg && typeof msg === 'object' ? str(msg.vi) || str(msg.en) : str(msg)).slice(0, INFO_MAX);
+    const s = msg && typeof msg === 'object' ? str(msg.vi) || str(msg.en) : str(msg);
     const names = Array.isArray(p.highLightsV2) ? p.highLightsV2 : [];
     let room = INFO_MAX;
     return s.replace(/%(\d+)\$s/g, (_, n) => {

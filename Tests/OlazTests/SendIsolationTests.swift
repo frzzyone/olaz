@@ -106,6 +106,20 @@ import SwiftUI
         #expect(status(h, "b") == "\"sent\"" && log(h) == "u2:two>q2" && h.text("String(banner)") == "null")
     }
 
+    @Test func aLateQuoteDoesNotStickToAPlainSend() {
+        let h = harness()
+        send(h, "a", "one", quoting: "hangQuote")
+        h.pump(steps: 62, step: 1000)
+        // The next send, a plain one, is still waiting for its chat box when the old quote lands.
+        h.ctx.evaluateScript("chat.chatboxController = null")
+        send(h, "b", "two")
+        h.ctx.evaluateScript("release.hangQuote()")
+        h.pump(steps: 2, step: 100)
+        h.ctx.evaluateScript("chat.chatboxController = cc")
+        h.pump(steps: 10, step: 100)
+        #expect(status(h, "b") == "\"sent\"" && log(h) == "u2:two")
+    }
+
     @Test func sendsThatWaitedTooLongFailInsteadOfGoingOutLate() {
         let h = harness()
         for i in 1...4 { send(h, "s\(i)", "hang\(i)") }
