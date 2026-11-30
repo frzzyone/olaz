@@ -122,6 +122,7 @@ final class FingerprintProxy {
             if case .starting = state {
                 if let connection, !connection.isClosed { // it may have died since; that report was ignored
                     state = .ready(connection)
+                    watch(connection)
                 } else {
                     restartAttempts += 1
                     state = .failed("start failed", retryAt: Date().addingTimeInterval(retryDelay()))
@@ -255,6 +256,8 @@ final class FingerprintProxy {
     private var cooldown: Task<Void, Never>?
     private var changedDuringCooldown = false
     var restartInterval: Duration = .seconds(2)
+    var probeInterval: Duration = .seconds(15)
+    var probeTimeout = 10.0
 
     func observeNetwork() {
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
@@ -296,14 +299,39 @@ final class FingerprintProxy {
     /// Replaces the helper and, with it, every upstream connection: HTTP/2 connections to a dead path look alive until
     /// TCP gives up, and probing them with PINGs would change the fingerprint. What is in flight fails, like Chromium's
     /// ERR_NETWORK_CHANGED, and is not retried here. The next request starts the new helper.
-    func restart() {
+    func restart(because reason: String = "network changed") {
         guard case .ready(let connection) = state else { return }
-        fpLog.notice("fingerprint helper restarts: the network changed")
+        fpLog.notice("fingerprint helper restarts: \(reason, privacy: .public)")
         state = .idle
         process?.terminate()
         process = nil
-        connection.close(failing: .requestFailed("network changed", status: 0))
-        failSockets("network changed")
+        connection.close(failing: .requestFailed(reason, status: 0))
+        failSockets(reason)
+    }
+
+    /// A helper that hangs still holds its socket open, so nothing else would ever notice.
+    private func watch(_ connection: Connection) {
+        Task { [weak self, weak connection] in
+            while let interval = self?.probeInterval {
+                try? await Task.sleep(for: interval)
+                guard let self, let connection, isCurrent(connection) else { return }
+                let before = connection.received.withLock { $0 }
+                let answered = (try? await withTimeout(seconds: probeTimeout) { try await connection.expectHello() }) != nil
+                guard isCurrent(connection) else { return }
+                if !answered, connection.received.withLock({ $0 }) == before {
+                    fpLog.error("fingerprint helper stopped answering")
+                    // A stopped process does not act on SIGTERM.
+                    if let process { kill(process.processIdentifier, SIGKILL) }
+                    restart(because: "helper stopped answering")
+                    return
+                }
+            }
+        }
+    }
+
+    private func isCurrent(_ connection: Connection) -> Bool {
+        if case .ready(let current) = state { return current === connection }
+        return false
     }
 
     private func sweepStaleSockets(in directory: URL) {

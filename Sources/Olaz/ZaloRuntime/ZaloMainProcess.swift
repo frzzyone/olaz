@@ -173,7 +173,10 @@ final class ZaloMainProcess {
         worker.onPageEvent = { [weak self, weak worker] event in
             if case .failed(let error) = event { log.write("sw-page failed: \(EngineLog.describe(error))") } else { log.write("sw-page \(event)") }
             // Also the reload after a WebContent crash: the page that was migrating is gone.
-            if case .startedLoading = event, let worker { self?.sqlite?.pageEnded(ObjectIdentifier(worker.bridge)) }
+            if case .startedLoading = event, let worker {
+                self?.sqlite?.pageEnded(ObjectIdentifier(worker.bridge))
+                self?.sharedWorker.pageEnded(worker.bridge)
+            }
             if case .finishedLoading = event, let worker {
                 self?.sharedWorker.workerDidFinishLoad()
                 if let key = self?.viewerKey { worker.bridge.send("receive-viewerkey", [key]) }
@@ -252,7 +255,10 @@ final class ZaloMainProcess {
     /// Navigation callbacks from the host (did-start-loading / did-finish-load).
     func pageDidStartLoading() {
         // Navigation, logout, or the reload after a WebContent crash: a migration this page was running will never report back.
-        if let host { sqlite?.pageEnded(ObjectIdentifier(host.bridge)) }
+        if let host {
+            sqlite?.pageEnded(ObjectIdentifier(host.bridge))
+            sharedWorker.pageEnded(host.bridge)
+        }
         host?.bridge.send("unload-zlog")
     }
 

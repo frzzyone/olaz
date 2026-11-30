@@ -150,10 +150,9 @@ final class NetworkProxy: NSObject, WKScriptMessageHandlerWithReply {
         if let encoded = body["body"] as? [String: Any] {
             Self.apply(encoded, to: &request)
         }
-        // The page set no limit, and the helper's is for the whole exchange: allow a body to leave at 16 KB/s.
-        if (body["timeout"] as? NSNumber)?.doubleValue ?? 0 <= 0 {
-            request.timeoutInterval += Double(request.httpBody?.count ?? 0) / Double(16 << 10)
-        }
+        let pageTimeout = (body["timeout"] as? NSNumber)?.doubleValue ?? 0
+        // No limit from the page: time for a body to leave at 16 KB/s (URLSession counts silence, as the helper does below).
+        if pageTimeout <= 0 { request.timeoutInterval += Double(request.httpBody?.count ?? 0) / Double(16 << 10) }
         Self.applyClientHeaders(to: &request)
 
         // The fingerprint helper first: Chromium 108's TLS + HTTP/2 instead of Apple's.
@@ -161,7 +160,7 @@ final class NetworkProxy: NSObject, WKScriptMessageHandlerWithReply {
         // real answer (retrying it on the other stack would change the fingerprint).
         if await fingerprint.ready(seconds: 3) {
             do {
-                return try await performViaHelper(request: request, url: url)
+                return try await performViaHelper(request: request, url: url, pageTimeout: pageTimeout)
             } catch FingerprintProxy.Error.unavailable {
                 netLog.error("fingerprint helper unavailable — this request uses URLSession")
             } catch FingerprintProxy.Error.connectionLost(let reason) {
@@ -209,13 +208,16 @@ final class NetworkProxy: NSObject, WKScriptMessageHandlerWithReply {
 
     /// One request through the fingerprint helper. Cookies: attached from (and Set-Cookie
     /// harvested into) the shared jar, which is what URLSession did implicitly.
-    private func performViaHelper(request: URLRequest, url: URL) async throws -> [String: Any] {
+    private func performViaHelper(request: URLRequest, url: URL, pageTimeout: Double) async throws -> [String: Any] {
         var helperRequest = FingerprintProxy.Request(url: url)
         helperRequest.method = request.httpMethod ?? "GET"
         helperRequest.body = request.httpBody
-        let timeout = request.timeoutInterval
-        if timeout > 0, timeout < 600 {
-            helperRequest.timeoutMs = Int(timeout * 1000)
+        if pageTimeout > 0 {
+            helperRequest.timeoutMs = Int(min(pageTimeout, 86_400_000))
+        } else {
+            // Like Chromium, no limit on the whole exchange: only on waiting for it to start and on silence.
+            helperRequest.firstByteMs = Int(request.timeoutInterval * 1000)
+            helperRequest.idleMs = 60_000
         }
         // Chromium order: the page's headers, then the browser's defaults, then cookies.
         var headers: [(String, String)] = request.allHTTPHeaderFields?.map { ($0.key, $0.value) } ?? []

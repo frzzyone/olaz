@@ -89,7 +89,7 @@ func httpClients() (follow, noFollow tls_client.HttpClient, err error) {
 	return httpFollow, httpNoFollow, clientsErr
 }
 
-// defaultRequestTimeout bounds a non-streaming request that names no timeout (a variable for tests).
+// defaultRequestTimeout bounds a non-streaming request that names neither a timeout nor a first-byte limit (a variable for tests).
 var defaultRequestTimeout = 600 * time.Second
 
 // conn is one Olaz↔helper connection: commands are read sequentially, replies are written
@@ -282,12 +282,29 @@ func newUpstreamRequest(ctx context.Context, spec httpRequestSpec) (*http.Reques
 
 // non-streaming: the whole body in one RES frame (base64, capped).
 func performRequest(ctx context.Context, c *conn, id string, spec httpRequestSpec) {
-	timeout := defaultRequestTimeout
-	if spec.TimeoutMs > 0 {
-		timeout = time.Duration(spec.TimeoutMs) * time.Millisecond
+	var cancel context.CancelFunc
+	var watchdog *stallWatchdog
+	switch {
+	case spec.TimeoutMs > 0:
+		ctx, cancel = context.WithTimeout(ctx, time.Duration(spec.TimeoutMs)*time.Millisecond)
+	case spec.FirstByteMs > 0: // no limit on the whole exchange, only on silence
+		ctx, cancel = context.WithCancel(ctx)
+		idle := time.Duration(spec.IdleMs) * time.Millisecond
+		if idle <= 0 {
+			idle = 30 * time.Second
+		}
+		watchdog = newStallWatchdog(cancel, idle, time.Duration(spec.FirstByteMs)*time.Millisecond)
+		defer watchdog.stop()
+	default:
+		ctx, cancel = context.WithTimeout(ctx, defaultRequestTimeout)
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	failure := func(err error) string {
+		if watchdog != nil && watchdog.fired() {
+			return "timeout: no data from the server"
+		}
+		return cleanError(err)
+	}
 
 	follow, noFollow, err := httpClients()
 	if err != nil {
@@ -311,7 +328,7 @@ func performRequest(ctx context.Context, c *conn, id string, spec httpRequestSpe
 	}
 	response, err := client.Do(request)
 	if err != nil {
-		_ = c.writeJSONLine("ERR "+id+" ", httpResponseSpec{Error: "request: " + cleanError(err)})
+		_ = c.writeJSONLine("ERR "+id+" ", httpResponseSpec{Error: "request: " + failure(err)})
 		return
 	}
 	defer response.Body.Close()
@@ -321,9 +338,13 @@ func performRequest(ctx context.Context, c *conn, id string, spec httpRequestSpe
 	if spec.MaxBytes > 0 && spec.MaxBytes < limit {
 		limit = spec.MaxBytes
 	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
+	var source io.Reader = response.Body
+	if watchdog != nil {
+		source = activityReader{source, watchdog}
+	}
+	body, err := io.ReadAll(io.LimitReader(source, limit+1))
 	if err != nil {
-		_ = c.writeJSONLine("ERR "+id+" ", httpResponseSpec{Error: "body: " + cleanError(err)})
+		_ = c.writeJSONLine("ERR "+id+" ", httpResponseSpec{Error: "body: " + failure(err)})
 		return
 	}
 	if int64(len(body)) > limit {
@@ -458,6 +479,20 @@ func cleanError(err error) string {
 		message = message[:300]
 	}
 	return message
+}
+
+// activityReader tells the watchdog about every byte read.
+type activityReader struct {
+	io.Reader
+	watchdog *stallWatchdog
+}
+
+func (r activityReader) Read(buffer []byte) (int, error) {
+	n, err := r.Reader.Read(buffer)
+	if n > 0 {
+		r.watchdog.activity()
+	}
+	return n, err
 }
 
 // stallWatchdog cancels the request when nothing arrives within the idle window (a shorter

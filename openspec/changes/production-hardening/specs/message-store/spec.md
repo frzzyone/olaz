@@ -45,6 +45,13 @@ Text SHALL be read back exactly as written.
 - **WHEN** a value contains a NUL character
 - **THEN** the characters after it are kept
 
+### Requirement: Work of an ended page is settled
+When a page ends, tasks it was doing for another page SHALL be answered as interrupted, and tasks it had asked for SHALL be aborted.
+
+#### Scenario: Worker page crashes
+- **WHEN** the hidden worker page crashes and reloads while the main page waits for a task
+- **THEN** the main page is told that the task was interrupted
+
 ### Requirement: Unreadable settings are not replaced
 A settings or secrets file that exists but cannot be read SHALL NOT be overwritten by a later partial update.
 

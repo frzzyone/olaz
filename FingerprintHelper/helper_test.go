@@ -259,6 +259,40 @@ func TestRequestTimeoutSaysTimeout(t *testing.T) {
 	}
 }
 
+// A request without a total timeout lasts as long as data keeps arriving, and no longer.
+func TestRequestWithoutTimeoutIsBoundedByIdleTime(t *testing.T) {
+	old := defaultRequestTimeout
+	defaultRequestTimeout = time.Second
+	defer func() { defaultRequestTimeout = old }()
+	serveSteadily := func(stall bool) string {
+		return serve(t, func(conn net.Conn, _ string) {
+			io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\n")
+			for i := range 20 {
+				if stall && i == 3 {
+					waitClosed(conn)
+					return
+				}
+				io.WriteString(conn, "x")
+				time.Sleep(150 * time.Millisecond)
+			}
+		})
+	}
+	c := newClient(t)
+	c.request("a", httpRequestSpec{URL: "http://" + serveSteadily(false) + "/", IdleMs: 900, FirstByteMs: 2000})
+	if f := c.expect(8*time.Second, "a", "RES", "ERR"); f.command != "RES" {
+		t.Fatalf("a flowing response was cut: %s", f.rest)
+	}
+	c.request("b", httpRequestSpec{URL: "http://" + serveSteadily(true) + "/", IdleMs: 700, FirstByteMs: 2000})
+	if f := c.expect(5*time.Second, "b", "RES", "ERR"); f.command != "ERR" || !strings.Contains(f.rest, "timeout") {
+		t.Fatalf("a stalled response: %s %s", f.command, f.rest)
+	}
+	silent := serve(t, func(conn net.Conn, _ string) { waitClosed(conn) })
+	c.request("c", httpRequestSpec{URL: "http://" + silent + "/", IdleMs: 30000, FirstByteMs: 500})
+	if f := c.expect(5*time.Second, "c", "RES", "ERR"); f.command != "ERR" || !strings.Contains(f.rest, "timeout") {
+		t.Fatalf("no answer at all: %s %s", f.command, f.rest)
+	}
+}
+
 // ---- WebSockets ----
 
 func TestStalledPeerBlocksNothingElse(t *testing.T) {

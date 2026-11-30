@@ -37,6 +37,9 @@ final class SharedWorkerRouter {
     /// The hidden worker window (`registerWorker`); tasks fail with "Worker is not ready" until it exists.
     weak var workerBridge: ZaloBridge?
     var trace: ((String) -> Void)?
+    /// Answers sent to requesting pages (tests).
+    var onRespond: (([String: Any]) -> Void)?
+    var pendingCount: Int { pending.count }
 
     func senderId(_ bridge: ZaloBridge) -> Int {
         // Ids are monotonic; an address reused by a new bridge gets a fresh id.
@@ -50,12 +53,21 @@ final class SharedWorkerRouter {
     /// Drops everything that belonged to the worker window (it is being replaced or closed).
     func resetWorker(_ bridge: ZaloBridge) {
         if workerBridge === bridge { workerBridge = nil }
-        for (type, weak) in handlers where weak.bridge == nil || weak.bridge === bridge { handlers.removeValue(forKey: type) }
-        for (key, entry) in pending where entry.requester == nil { pending.removeValue(forKey: key) }
+        pageEnded(bridge)
+    }
+
+    /// The page behind `bridge` is gone (crash, reload, navigation) though the bridge may live on: what it was doing for
+    /// others is never answered, what it asked for has nobody to answer to, and its handlers no longer exist.
+    func pageEnded(_ bridge: ZaloBridge) {
+        for (key, entry) in pending where entry.requester == nil || entry.requester === bridge {
+            pending.removeValue(forKey: key)
+            if let handler = handlers[entry.type]?.bridge, handler !== bridge { handler.send("shared-worker-abort", [["id": key]]) }
+        }
         for (key, entry) in pending where entry.handlerId == senderId(bridge) {
             pending.removeValue(forKey: key)
             respond(entry, result: nil, error: ["name": "WorkerInterrupted", "message": "Worker is interrupted"])
         }
+        for (type, weak) in handlers where weak.bridge == nil || weak.bridge === bridge { handlers.removeValue(forKey: type) }
     }
 
     func registerWorker(_ bridge: ZaloBridge) {
@@ -189,10 +201,13 @@ final class SharedWorkerRouter {
         var message: [String: Any] = ["id": entry.requestId]
         if let result { message["result"] = result }
         if let error { message["error"] = error }
-        entry.requester?.send("shared-worker-resp", [message])
+        guard let requester = entry.requester else { return }
+        onRespond?(message)
+        requester.send("shared-worker-resp", [message])
     }
 
     private func reply(_ bridge: ZaloBridge, id: Any, error: String) {
+        onRespond?(["id": id, "error": error])
         bridge.send("shared-worker-resp", [["id": id, "error": error]])
     }
 }

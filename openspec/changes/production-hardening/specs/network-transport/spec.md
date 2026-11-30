@@ -38,6 +38,24 @@ Starting the helper SHALL be bounded in time.
 - **WHEN** the helper starts but never answers
 - **THEN** requests fall back within seconds of the stated limit
 
+### Requirement: A helper that stops answering is replaced
+A running helper that stops answering SHALL be ended and replaced within about half a minute. What it held SHALL fail once and SHALL NOT be sent again.
+
+#### Scenario: Helper hangs
+- **WHEN** the helper hangs while requests or sockets are open
+- **THEN** they end with an error, and the next request is served by a new helper
+
+### Requirement: Flowing transfers are not cut
+A page request without its own timeout SHALL be limited only by the wait for its first byte and by silence, not by its total duration.
+
+#### Scenario: Slow but steady download
+- **WHEN** a response keeps arriving for longer than a minute
+- **THEN** it completes
+
+#### Scenario: Silence
+- **WHEN** nothing arrives for a minute
+- **THEN** the request ends with a timeout
+
 ### Requirement: The helper exits with Olaz
 The helper SHALL exit, closing its connections, soon after Olaz ends for any reason.
 

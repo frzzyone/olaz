@@ -33,6 +33,10 @@ Tests run with Xcode 27 and never contact live services. Each task's test must b
 - [x] 3.7 No POST replay, cookie domain check, timeout mapping, port bounds. Verify: tests
 - [x] 3.8 Update the vulnerable Go module. Verify: `go mod verify`, tests, and the captured JA3, JA4 and HTTP/2 values unchanged
 
+- [x] 3.9 No total limit on page requests that name none. Verify: Go and Swift tests, and a 75 s response completes
+- [x] 3.10 Replace a helper that stops answering. Verify: stopped-process test
+- [x] 3.11 Settle the tasks of an ended page. Verify: `SharedWorkerRouterTests`
+
 ## 4. Content and sending
 
 - [x] 4.1 One-pass bounded placeholders. Verify: nested payload stays small

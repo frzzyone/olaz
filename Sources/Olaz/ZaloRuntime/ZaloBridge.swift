@@ -89,6 +89,7 @@ final class ZaloBridge: NSObject, WKScriptMessageHandlerWithReply {
 
     /// `ipcMain.handle(channel)` — answers REQUEST/NOTIFY (invoke) and REQUEST_SYNC.
     func handle(_ channel: String, _ handler: @escaping AsyncHandler) { channelHandlers[channel] = handler }
+    func handler(_ channel: String) -> AsyncHandler? { channelHandlers[channel] }
     func handleSync(_ channel: String, _ handler: @escaping SyncHandler) { channelSyncHandlers[channel] = handler }
     /// Channels that are fine to acknowledge with `undefined` (telemetry, window chrome…).
     func acknowledge(_ channels: [String]) {

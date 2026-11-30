@@ -425,17 +425,58 @@ struct NetworkHardeningTests {
         }
     }
 
-    /// Without a timeout from the page, a body gets the time a slow uplink needs; the page's own timeout is kept.
+    /// Without a timeout from the page there is no total limit: a minute to start (longer for a body on a slow uplink)
+    /// and a minute without data. The page's own timeout is kept.
     @Test func timeoutsSentToTheHelper() async throws {
-        let helper = try FakeHelper(#"if ($cmd eq 'REQ') { my ($t) = $rest =~ /"timeoutMs":(\d+)/; print $log "TIMEOUT $t\n"; out("RES $id {\"status\":200}\n") }"#)
+        let helper = try FakeHelper(#"if ($cmd eq 'REQ') { my ($t) = $rest =~ /"timeoutMs":(\d+)/; my ($f) = $rest =~ /"firstByteMs":(\d+)/; my ($i) = $rest =~ /"idleMs":(\d+)/; print $log "LIMITS $t $f $i\n"; out("RES $id {\"status\":200}\n") }"#)
         defer { helper.stop() }
         let network = NetworkProxy(userAgent: "t")
         network.fingerprint = helper.proxy
         let body: [String: Any] = ["kind": "base64", "data": Data(count: 1 << 20).base64EncodedString()]
-        for request: [String: Any] in [["timeout": 0], ["timeout": 5000], ["timeout": 0, "body": body], ["timeout": 5000, "body": body]] {
+        for request: [String: Any] in [["timeout": 0], ["timeout": 5000], ["timeout": 0, "body": body], ["timeout": 5000, "body": body], ["timeout": 900_000]] {
             _ = await network.performHTTP(request.merging(["method": "POST", "url": "http://127.0.0.1:1/"]) { a, _ in a })
         }
-        #expect(helper.logged("TIMEOUT") == ["TIMEOUT 60000", "TIMEOUT 5000", "TIMEOUT 124000", "TIMEOUT 5000"])
+        #expect(helper.logged("LIMITS").map { String($0.dropFirst(7)) } == ["0 60000 60000", "5000 0 30000", "0 124000 60000", "5000 0 30000", "900000 0 30000"])
+    }
+
+    /// A helper that answered at first and then hangs is replaced; what it held fails once and is not sent again.
+    @Test func hungHelperIsReplaced() async throws {
+        let helper = try FakeHelper("""
+            if ($cmd eq 'WSOPEN') { out("WSOPENED $id {}\\n") }
+            if ($cmd eq 'REQ' && $rest =~ /hang/) { kill 'STOP', $$ }
+            elsif ($cmd eq 'REQ') { out("RES $id {\\"status\\":200}\\n") }
+            """)
+        defer { helper.stop() }
+        let proxy = helper.proxy
+        proxy.probeInterval = .milliseconds(200)
+        proxy.probeTimeout = 0.5
+        var socketEnded = false
+        _ = try await proxy.webSocketOpen(id: 1, url: URL(string: "ws://h/")!, headers: [], protocols: [])
+        proxy.setWebSocketHandler(id: 1) { if case .error = $0 { socketEnded = true } }
+        let hung = Task { try await proxy.perform(.init(url: URL(string: "http://h/hang")!)) }
+        let result = await Task { await hung.result }.value
+        guard case .failure(FingerprintProxy.Error.requestFailed) = result else { Issue.record("\(result)"); return }
+        #expect(await eventually { socketEnded })
+        let answer = try await proxy.perform(.init(url: URL(string: "http://h/next")!))
+        #expect(answer.head.status == 200)
+        #expect(helper.logged("START").count == 2)
+        #expect(helper.logged("REQ").filter { $0.contains("hang") }.count == 1)
+        // The stopped process is really gone, not left behind with its connections.
+        let first = try #require(helper.logged("START ").first.flatMap { pid_t($0.dropFirst(6)) })
+        #expect(await eventually { kill(first, 0) != 0 })
+    }
+
+    /// Busy or idle, a helper that answers is left alone.
+    @Test func answeringHelperIsKept() async throws {
+        let helper = try FakeHelper(#"if ($cmd eq 'REQ') { out("RES $id {\"status\":200}\n") }"#)
+        defer { helper.stop() }
+        helper.proxy.probeInterval = .milliseconds(50)
+        helper.proxy.probeTimeout = 0.5
+        for _ in 0..<10 {
+            _ = try await helper.proxy.perform(.init(url: URL(string: "http://h/")!))
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        #expect(helper.logged("START").count == 1)
     }
 
     @Test(arguments: [0, 65536, 99999])

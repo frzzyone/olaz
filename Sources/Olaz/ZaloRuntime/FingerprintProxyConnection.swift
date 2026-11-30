@@ -49,6 +49,8 @@ extension FingerprintProxy {
         private var activeStreams: [String: AsyncThrowingStream<StreamEvent, Swift.Error>.Continuation] = [:]
         private var helloContinuation: CheckedContinuation<String, Swift.Error>?
         let helloReceived = OSAllocatedUnfairLock(initialState: false)
+        /// Bytes read so far: a helper that sends anything is alive, even if its answer to a probe waits behind a large frame.
+        let received = OSAllocatedUnfairLock(initialState: 0)
 
         /// Called on the main queue with websocket events and socket closure.
         var onFrame: ((Frame) -> Void)?
@@ -100,6 +102,7 @@ extension FingerprintProxy {
         }
 
         private func feed(_ data: Data) {
+            received.withLock { $0 += data.count }
             buffer.append(data)
             while true {
                 if var expected = expectedBinary {
@@ -254,7 +257,10 @@ extension FingerprintProxy {
 
         func expectHello() async throws -> String {
             try await withCheckedThrowingContinuation { continuation in
-                begin(continuation, "HELLO\n") { helloContinuation = continuation }
+                begin(continuation, "HELLO\n") {
+                    helloContinuation?.resume(throwing: Error.unavailable("superseded")) // a probe that was given up on
+                    helloContinuation = continuation
+                }
             }
         }
 
