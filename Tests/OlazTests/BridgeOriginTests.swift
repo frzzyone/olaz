@@ -253,6 +253,7 @@ struct BridgeBoundaryRules {
     @Test func refusalsAreWrittenOnce() throws {
         EngineLog.shared.refused("test", "once")
         EngineLog.shared.refused("test", "once")
+        EngineLog.shared.flush()
         let lines = try String(contentsOf: EngineLog.shared.url, encoding: .utf8).split(separator: "\n")
         #expect(lines.filter { $0.hasSuffix("refused: test once") }.count == 1)
     }

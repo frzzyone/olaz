@@ -159,25 +159,19 @@ final class ZaloMainProcess {
             BridgeImplementation.install(on: bridge, platform: platform, mainProcess: self)
         }
         let log = EngineLog.shared
-        worker.onConsole = { line in
-            // Same policy as the main window: official log/info lines can carry payloads.
-            let official = line.hasPrefix("[log]") || line.hasPrefix("[info]")
-            if line.contains("do open indexeddb") { return }
-            if !official || line.contains("[adapter]") || line.contains("[chat]") || line.contains("[transfer]") {
-                log.write("sw-console " + String(line.prefix(300)))
-            }
-        }
+        // Same policy as the main window (`ConsoleHandler.diagnostic`).
+        worker.onDiagnostic = { log.write("sw-console " + String($0.prefix(300))) }
         worker.bridge.trace = { key, args in
             guard !key.contains("ZLog"), !key.hasPrefix("$zelectron.store"), !key.hasPrefix("$znode.sqliteHost") else { return }
             log.write("sw-bridge \(key)\(EngineLog.shape(args))")
         }
         worker.bridge.onHandlerError = { key, error in log.write("sw-bridge-error \(key): \(EngineLog.describe(error))") }
         worker.network.onRequestCompleted = { method, url, status in
-            log.write("sw-net \(status) \(method) \(url.host() ?? "")\(url.path())")
+            log.write("sw-net \(status) \(method) \(url.host() ?? "")")
         }
         worker.network.socketTrace = { log.write("sw-" + $0) }
         worker.onPageEvent = { [weak self, weak worker] event in
-            log.write("sw-page \(event)")
+            if case .failed(let error) = event { log.write("sw-page failed: \(EngineLog.describe(error))") } else { log.write("sw-page \(event)") }
             // Also the reload after a WebContent crash: the page that was migrating is gone.
             if case .startedLoading = event, let worker { self?.sqlite?.pageEnded(ObjectIdentifier(worker.bridge)) }
             if case .finishedLoading = event, let worker {

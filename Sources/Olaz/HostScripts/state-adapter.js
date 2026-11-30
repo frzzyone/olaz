@@ -9,6 +9,9 @@
   window.__zaloStateAdapter = true;
   const post = (state) => { try { window.webkit.messageHandlers.zstate.postMessage(state); } catch {} };
   const diag = (s) => { try { window.webkit.messageHandlers.zlog.postMessage('[adapter] ' + s); } catch {} };
+  // These lines reach the log on disk: of an error only its kind and where it was thrown, never its message (official code
+  // puts values into messages).
+  const errorShape = (e) => ((e && (e.code || e.name)) || 'error') + ' @ ' + String((e && e.stack) || '').split('\n').slice(0, 4).map((l) => l.replace(/^.*\//, '').replace(/\?[^:]*/, '')).join(' < ');
   const page = location.pathname.split('/').pop();
 
   // ---- webpack access: lets Swift observe official services directly ----
@@ -60,7 +63,7 @@
         if (!proto || typeof proto.componentDidCatch !== 'function' || proto.componentDidCatch.__olaz) return;
         const original = proto.componentDidCatch;
         proto.componentDidCatch = function (error, info) {
-          diag('UI-CRASH ' + (error && error.name) + ': ' + (error && error.message) + ' | ' + String(error && error.stack || '').split('\n').slice(0, 6).join(' < ') + ' | component: ' + String(info && info.componentStack || '').split('\n').slice(0, 8).join(' < '));
+          diag('UI-CRASH ' + errorShape(error) + ' | component: ' + String(info && info.componentStack || '').split('\n').slice(0, 8).join(' < '));
           return original.call(this, error, info);
         };
         proto.componentDidCatch.__olaz = true;
@@ -182,7 +185,7 @@
                 } catch {}
               }
             }
-          } catch (e) { diag('preview formatter lookup failed: ' + e); }
+          } catch (e) { diag('preview formatter lookup failed: ' + errorShape(e)); }
           if (!fn) return null;
           let lang = null;
           try {
@@ -284,7 +287,7 @@
             published = true;
           }
         };
-        convTimer = setInterval(() => { publish().catch((e) => diag('conversations publish failed: ' + e)); }, 1500);
+        convTimer = setInterval(() => { publish().catch((e) => diag('conversations publish failed: ' + errorShape(e))); }, 1500);
         publish().catch(() => {});
       };
       if (!tryAttach()) { const t = setInterval(() => { if (tryAttach()) clearInterval(t); }, 500); }
@@ -329,10 +332,10 @@
             if (name === 'constructor' || typeof fn !== 'function' || fn.__olazTrace) continue;
             target[name] = function (...args) {
               let out;
-              try { out = fn.apply(this, args); } catch (e) { diag('trust ' + name + ' threw: ' + (e && (e.code || '') + ' ' + (e.message || e))); throw e; }
+              try { out = fn.apply(this, args); } catch (e) { diag('trust ' + name + ' threw: ' + errorShape(e)); throw e; }
               if (out && typeof out.then === 'function') {
                 diag('trust ' + name + ' started');
-                out.then(() => diag('trust ' + name + ' ok'), (e) => diag('trust ' + name + ' FAILED: ' + (e && ((e.code || '') + ' ' + (e.message || JSON.stringify(e))))));
+                out.then(() => diag('trust ' + name + ' ok'), (e) => diag('trust ' + name + ' FAILED: ' + errorShape(e)));
               }
               return out;
             };

@@ -243,22 +243,16 @@ final class ZaloEngine {
         let log = EngineLog.shared
         MediaDiagnostics.setSink { line in Task { @MainActor in EngineLog.shared.write(line) } }
         log.write("engine start — Zalo \(install.version), session cookie: \(mainProcess.hasSession)")
-        host.onConsole = { [weak self] line in
-            self?.log(line)
-            // Official `log`/`info` lines can carry message payloads: only warnings, errors and
-            // Olaz's own adapter diagnostics reach the on-disk log, truncated.
-            let official = line.hasPrefix("[log]") || line.hasPrefix("[info]")
-            if !official || line.contains("[adapter]") || line.contains("[chat]") || line.contains("[transfer]") {
-                log.write("console " + String(line.prefix(300)))
-            }
-        }
+        // In full for Settings ▸ Engine (memory only); on disk only what `ConsoleHandler.diagnostic` lets through.
+        host.onConsole = { [weak self] line in self?.log(line) }
+        host.onDiagnostic = { log.write("console " + String($0.prefix(300))) }
         host.bridge.trace = { key, args in
             guard !key.contains("ZLog"), !key.hasPrefix("$zelectron.store"), !key.hasPrefix("$znode.sqliteHost") else { return }
             log.write("bridge \(key)\(EngineLog.shape(args))")
         }
         host.bridge.onHandlerError = { key, error in log.write("bridge-error \(key): \(EngineLog.describe(error))") }
         host.network.onRequestCompleted = { method, url, status in
-            log.write("net \(status) \(method) \(url.host() ?? "")\(url.path())")
+            log.write("net \(status) \(method) \(url.host() ?? "")")
         }
         host.network.socketTrace = { log.write($0) }
         host.network.responseObserver = { [weak self] url, status, body in
@@ -364,7 +358,10 @@ final class ZaloEngine {
     }
 
     private func handle(_ event: OfficialClientHost.PageEvent) {
-        EngineLog.shared.write("page \(event)")
+        switch event {
+        case .failed(let error): EngineLog.shared.write("page failed: \(EngineLog.describe(error))") // its description holds the URL
+        default: EngineLog.shared.write("page \(event)")
+        }
         switch event {
         case .startedLoading:
             mainProcess?.pageDidStartLoading()
@@ -464,7 +461,7 @@ final class ZaloEngine {
         guard status == 200, let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else { return }
         let data = json["data"] as? [String: Any] ?? json
         let code = (json["error_code"] as? NSNumber)?.intValue ?? 0
-        EngineLog.shared.write("qr-poll \(url.path()) error_code=\(code) data.keys=\(data.keys.sorted())")
+        EngineLog.shared.write("qr-poll error_code=\(code) data.keys=\(data.keys.sorted())")
         // -20 is not an error: the first scan succeeded, but this account logs in with a second QR (device linking,
         // "multi layer QR login mode"). The official poller turns `data` into QR2 via `genSecondQR` and keeps waiting
         // for a scan; the page adapter forwards it as `event: "qr2"`. Its `error_message` ("Vui lòng thử lại QR mới.")
