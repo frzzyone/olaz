@@ -91,7 +91,7 @@ final class NetworkProxy: NSObject, WKScriptMessageHandlerWithReply {
         guard let id = socketID(forTask: taskID) else { return }
         sockets.removeValue(forKey: id)
         openedSockets.remove(id)
-        socketTrace?("ws#\(id) closed by server code=\(code) reason=\(reason.prefix(80))")
+        socketTrace?("ws#\(id) closed by server code=\(code)")
         emit(id, "close", ["code": code, "reason": reason, "wasClean": true])
     }
 
@@ -199,7 +199,7 @@ final class NetworkProxy: NSObject, WKScriptMessageHandlerWithReply {
                 "body": data.base64EncodedString(),
             ]
         } catch let error as URLError {
-            netLog.error("\(request.httpMethod ?? "GET", privacy: .public) \(url.host() ?? "", privacy: .public)\(url.path(), privacy: .public) failed: \(error.code.rawValue)")
+            netLog.error("\(request.httpMethod ?? "GET", privacy: .public) \(url.host() ?? "", privacy: .public) failed: \(error.code.rawValue)")
             onRequestCompleted?(request.httpMethod ?? "GET", url, -error.code.rawValue)
             return ["error": error.localizedDescription, "timedOut": error.code == .timedOut]
         } catch {
@@ -425,8 +425,7 @@ final class NetworkProxy: NSObject, WKScriptMessageHandlerWithReply {
             emit(id, "close", ["code": 1006, "reason": "", "wasClean": false])
             return
         }
-        let params = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.map(\.name) ?? []
-        socketTrace?("ws#\(id) open \(url.host() ?? "")\(url.path()) params=\(params) open-sockets=\(sockets.count)")
+        socketTrace?("ws#\(id) open \(url.host() ?? "") open-sockets=\(sockets.count)")
         let protocols = body["protocols"] as? [String] ?? []
         // The fingerprint helper (Chromium's TLS on the upgrade) when it is up; a short wait
         // covers the engine-boot race where the page's first socket opens while it starts.
@@ -454,7 +453,7 @@ final class NetworkProxy: NSObject, WKScriptMessageHandlerWithReply {
         if let cookieURL = httpsComponents?.url,
            let cookies = session.configuration.httpCookieStorage?.cookies(for: cookieURL), !cookies.isEmpty {
             headers.append(contentsOf: HTTPCookie.requestHeaderFields(with: cookies).map { ($0.key, $0.value) })
-            socketTrace?("attaching \(cookies.count) cookies: \(cookies.map(\.name).sorted())")
+            socketTrace?("attaching \(cookies.count) cookies")
         }
         return headers
     }
@@ -477,7 +476,7 @@ final class NetworkProxy: NSObject, WKScriptMessageHandlerWithReply {
                 // The upstream refused the upgrade: a real result, like a failed URLSession handshake.
                 sockets.removeValue(forKey: id)
                 fingerprint.removeWebSocketHandler(id: id)
-                socketTrace?("ws#\(id) helper open failed: \(message.prefix(120))")
+                socketTrace?("ws#\(id) helper open failed")
                 emit(id, "error", [:])
                 emit(id, "close", ["code": 1006, "reason": "", "wasClean": false])
             } catch {
@@ -491,7 +490,7 @@ final class NetworkProxy: NSObject, WKScriptMessageHandlerWithReply {
         }
     }
 
-    private func handleHelperSocketEvent(_ id: Int, _ event: FingerprintProxy.WSEvent) {
+    func handleHelperSocketEvent(_ id: Int, _ event: FingerprintProxy.WSEvent) {
         switch event {
         case .text(let text):
             emit(id, "text", ["text": text])
@@ -501,12 +500,12 @@ final class NetworkProxy: NSObject, WKScriptMessageHandlerWithReply {
         case .closed(let code, let reason):
             sockets.removeValue(forKey: id)
             openedSockets.remove(id)
-            socketTrace?("ws#\(id) closed by server code=\(code) reason=\(reason.prefix(80))")
+            socketTrace?("ws#\(id) closed by server code=\(code)")
             emit(id, "close", ["code": code, "reason": reason, "wasClean": code != 1006])
         case .error(let message):
             sockets.removeValue(forKey: id)
             openedSockets.remove(id)
-            socketTrace?("ws#\(id) helper error: \(message.prefix(120))")
+            socketTrace?("ws#\(id) helper error")
             emit(id, "error", [:])
             emit(id, "close", ["code": 1006, "reason": "", "wasClean": false])
         }
@@ -555,7 +554,7 @@ final class NetworkProxy: NSObject, WKScriptMessageHandlerWithReply {
         let code = task.closeCode == .invalid ? 1006 : task.closeCode.rawValue
         let reason = task.closeReason.flatMap { String(data: $0, encoding: .utf8) } ?? ""
         let http = task.response as? HTTPURLResponse
-        socketTrace?("ws#\(id) closed code=\(code) reason=\(reason.prefix(80)) http=\(http?.statusCode ?? 0) error=\(error.localizedDescription)")
+        socketTrace?("ws#\(id) closed code=\(code) http=\(http?.statusCode ?? 0) error=\(EngineLog.describe(error))")
         if code == 1006 { emit(id, "error", [:]) }
         emit(id, "close", ["code": code, "reason": reason, "wasClean": code != 1006])
         netLog.info("socket \(id) closed \(code): \(error.localizedDescription, privacy: .public)")

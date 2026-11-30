@@ -434,23 +434,28 @@ final class NativeNotifier: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
+    func reply(_ text: String, to convId: String) async {
+        let session = engine?.failedDrafts.saved
+        // A locked hidden chat (or an unknown hidden state) is never written to from a banner: the text takes the failure path.
+        let refused = engine.map { NotificationPolicy.refusesReply(hiddenStateKnown: $0.conversationActions.hiddenKnown,
+                                                                   conversationLocked: $0.isConversationLocked(convId)) } ?? true
+        if !refused, let engine, await engine.sendText(text, to: convId) { return }
+        // Answered after a logout: neither the text nor the banner about it belongs to the account that is signed in now.
+        if let session, session !== engine?.failedDrafts.saved { return }
+        // Not sent: keep the text for that conversation's composer (held here until an engine is attached).
+        let draft = ComposerDraft(text: text)
+        if let engine { engine.failedDrafts.stash(draft, for: convId) } else { orphanDrafts.stash(draft, for: convId) }
+        // Say so (no content in the banner) unless the conversation is on screen, where its composer shows it.
+        if !(NSApp.isActive && engine?.openConversationId == convId) { await postSendFailure(convId: convId) }
+    }
+
     private func handleResponse(id: String, convId: String, action: String, text: String?) {
         let entry = live[id]
         switch action {
         case Self.replyAction:
             // Inline reply goes through the official send path; the app stays in the background.
             if let text, !convId.isEmpty {
-                Task {
-                    // A locked hidden chat (or an unknown hidden state) is never written to from a banner: the text takes the failure path.
-                    let refused = engine.map { NotificationPolicy.refusesReply(hiddenStateKnown: $0.conversationActions.hiddenKnown,
-                                                                               conversationLocked: $0.isConversationLocked(convId)) } ?? true
-                    if !refused, let engine, await engine.sendText(text, to: convId) { return }
-                    // Not sent: keep the text for that conversation's composer (held here until an engine is attached).
-                    let draft = ComposerDraft(text: text)
-                    if let engine { engine.failedDrafts.stash(draft, for: convId) } else { orphanDrafts.stash(draft, for: convId) }
-                    // Say so (no content in the banner) unless the conversation is on screen, where its composer shows it.
-                    if !(NSApp.isActive && engine?.openConversationId == convId) { await postSendFailure(convId: convId) }
-                }
+                Task { await reply(text, to: convId) }
             }
         case UNNotificationDefaultActionIdentifier:
             bringAppToFront()

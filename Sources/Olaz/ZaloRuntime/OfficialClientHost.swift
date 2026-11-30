@@ -329,6 +329,8 @@ extension OfficialClientHost: WKNavigationDelegate {
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         hostLog.error("web content process terminated — reloading")
         network.closeAllSockets()
+        // Whatever the dead page held (a schema migration others wait for) ends now, also if the reload never navigates.
+        onPageEvent?(.startedLoading)
         webView.reload()
     }
 }

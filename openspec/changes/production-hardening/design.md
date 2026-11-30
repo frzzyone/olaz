@@ -31,3 +31,14 @@ Upstream PR #21 fixes some of these. It is not merged: it removes the ALPS exten
 - **[A behaviour depends on the official renderer, which is not on this machine]** → manual tasks, and narrow changes around official calls.
 - **[Restarting the helper on path change drops the realtime socket]** → the official client already reconnects. Debounced, and only after a usable path returns.
 - **[Failing closed blocks a legitimate copy]** → the user sees a message and can retry.
+
+## Known gaps
+
+Found by the implementers or while merging, and not fixed by the tasks above:
+
+- Page requests without a timeout end after 60 seconds in total, even while data is arriving. Only uploads got more time.
+- A helper that answers at first and stops answering later is not detected.
+- Text sends and 1-to-1 reminders do not refuse when the protection check is missing (task 4.4 stays open).
+- Keyboard and accessibility changes are checked by reading the source only (task 4.9 stays open).
+- The shared settings cache is partly fixed: writes are merged, reads can be stale.
+- Phone sync has its own list of defects and no adapter tests.
