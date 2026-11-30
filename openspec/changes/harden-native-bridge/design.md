@@ -94,6 +94,10 @@ The PR's `ShellOpenPolicy` is the strictest version, since it also checks symlin
 - `getDiskUsage` answers for the startup volume when asked about a path outside the folders, so it does not reveal which paths exist.
 - Replacing an item with itself or with its own child is a no-op or an error. Either would have deleted the source first.
 
+### Found by an independent review
+
+An adversarial review after the first version found holes that the tests and the mutation run had missed. Each now has a test that failed first: hard links out of read-only folders (introduced by this change), `..` after a symbolic link, `ATTACH` and `VACUUM INTO`, a folder moved onto its own descendant, app pages hosted by a foreign frame, and file types such as `.url` and `.mobileconfig`. The open-panel check has no automated test, because WebKit only opens the panel for a user gesture in a visible window.
+
 ## Risks / Trade-offs
 
 - **[The renderer reads a path we did not list]** → It gets `EACCES` or `ENOENT`, and every refusal (message, sync call, navigation, scheme, file, open) is written to `engine.log` by name only, never with a path, URL or payload. The manual pass covers downloads, albums, stickers, cloud files and screenshots. Adding a root is a one-line change.

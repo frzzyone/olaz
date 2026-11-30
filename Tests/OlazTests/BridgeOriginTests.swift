@@ -134,6 +134,22 @@ struct BridgeOriginTests {
         #expect((seen["main"]?["xhr"] as? String)?.contains("pong") == true)
     }
 
+    /// A foreign frame must not be able to choose an app page, its query and its window.name.
+    @Test func foreignFramesCannotHostAppPages() async throws {
+        let inner = "<script>webkit.messageHandlers.zbridge.postMessage({kind:'call',path:'probe.message',args:['inner-'+location.search]})</script>"
+        func frame(_ who: String) -> String { "<iframe src='zalo-app://local/inner.html?\(who)'></iframe>" }
+        let data = frame("data").addingPercentEncoding(withAllowedCharacters: .alphanumerics)!
+        let harness = try HostHarness(files: ["inner.html": inner, "index.html": """
+            <script>window.seen={main:{}}</script>\(frame("own"))<iframe srcdoc="\(frame("srcdoc"))"></iframe>
+            <iframe src="data:text/html,\(data)"></iframe><iframe sandbox="allow-scripts allow-same-origin allow-top-navigation" src="data:text/html,\(data)"></iframe>
+            """])
+        defer { harness.host.shutdown() }
+        _ = try await harness.load(expecting: ["main"])
+        for _ in 0..<60 where Set(harness.log.messages).count < 2 { try await Task.sleep(for: .milliseconds(50)) }
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(Set(harness.log.messages) == ["inner-?own", "inner-?srcdoc"])
+    }
+
     @Test func hostScriptsRunOnlyInAppDocuments() async throws {
         let (harness, seen) = try await run()
         defer { harness.host.shutdown() }
@@ -170,9 +186,13 @@ struct BridgeBoundaryRules {
     ])
     func navigation(_ text: String, _ main: String, _ sub: String, _ newWindow: String) throws {
         let url = try #require(URL(string: text))
-        #expect("\(OfficialClientHost.navigation(to: url, in: .main))" == main)
-        #expect("\(OfficialClientHost.navigation(to: url, in: .sub))" == sub)
-        #expect("\(OfficialClientHost.navigation(to: url, in: .newWindow))" == newWindow)
+        #expect("\(OfficialClientHost.navigation(to: url, in: .main, trusted: true))" == main)
+        #expect("\(OfficialClientHost.navigation(to: url, in: .sub, trusted: true))" == sub)
+        #expect("\(OfficialClientHost.navigation(to: url, in: .newWindow, trusted: true))" == newWindow)
+        // The same from a foreign frame: app pages are refused, the rest is unchanged.
+        let isAppPage = url.scheme?.lowercased() == "zalo-app"
+        #expect("\(OfficialClientHost.navigation(to: url, in: .main, trusted: false))" == (isAppPage ? "cancel" : main))
+        #expect("\(OfficialClientHost.navigation(to: url, in: .sub, trusted: false))" == (isAppPage ? "cancel" : sub))
     }
 
     @Test func refusedNavigationsAreLoggedAndShutdownStillLoadsTheBlankPage() async throws {

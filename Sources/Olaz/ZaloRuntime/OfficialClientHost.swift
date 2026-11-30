@@ -120,10 +120,14 @@ final class OfficialClientHost: NSObject {
         proto == scheme && host == appHost && port == 0
     }
 
+    static func isApp(_ frame: WKFrameInfo) -> Bool {
+        let origin = frame.securityOrigin
+        return isAppOrigin(protocol: origin.protocol, host: origin.host, port: origin.port)
+    }
+
     /// Gate for every script message handler.
     static func admits(_ message: WKScriptMessage, handler: StaticString) -> Bool {
-        let origin = message.frameInfo.securityOrigin
-        if isAppOrigin(protocol: origin.protocol, host: origin.host, port: origin.port) { return true }
+        if isApp(message.frameInfo) { return true }
         EngineLog.shared.refused("message", handler)
         return false
     }
@@ -144,13 +148,14 @@ final class OfficialClientHost: NSObject {
 
     /// The main frame only ever shows the renderer's pages (Swift sends it events and keys); `about:blank` is what
     /// `shutdown` loads. Subframes may also show https and generated documents: their origin keeps them off the bridges.
-    static func navigation(to url: URL, in frame: NavigationFrame) -> NavigationDecision {
+    /// Only app frames (or Swift, for the main frame) choose app pages: a foreign one could pick the page, query and window.name.
+    static func navigation(to url: URL, in frame: NavigationFrame, trusted: Bool) -> NavigationDecision {
         let urlScheme = url.scheme?.lowercased() ?? ""
         let isAppPage = urlScheme == scheme && url.host() == appHost && url.port == nil
         switch frame {
         case .sub:
-            return isAppPage || ["https", "about", "blob", "data"].contains(urlScheme) ? .allow : .cancel
-        case .main where isAppPage || url.absoluteString == "about:blank":
+            return isAppPage && trusted || ["https", "about", "blob", "data"].contains(urlScheme) ? .allow : .cancel
+        case .main where isAppPage && trusted || url.absoluteString == "about:blank":
             return .allow
         case .main, .newWindow:
             return ["http", "https"].contains(urlScheme) ? .openExternally : .cancel
@@ -257,6 +262,12 @@ extension OfficialClientHost: WKUIDelegate {
     /// The page never shows its own file dialog: only a pick Swift made (`evaluate(_:providingFiles:)`) answers it.
     func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
                  initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping @MainActor ([URL]?) -> Void) {
+        // A foreign frame must not be handed the files the user picked for the app.
+        guard Self.isApp(frame) else {
+            EngineLog.shared.refused("message", "open panel")
+            completionHandler(nil)
+            return
+        }
         let urls = pendingOpenPanel?.urls
         pendingOpenPanel = nil
         guard let urls, !urls.isEmpty else { completionHandler(nil); return }
@@ -281,11 +292,14 @@ extension OfficialClientHost: WKNavigationDelegate {
         onPageEvent?(.failed(error))
     }
 
-    /// Only the renderer's own pages load in this view; links open in the browser (see `navigation(to:in:)`).
+    /// Only the renderer's own pages load in this view; links open in the browser (see `navigation(to:in:trusted:)`).
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
         guard let url = action.request.url else { return .cancel }
         let frame: NavigationFrame = action.targetFrame.map { $0.isMainFrame ? .main : .sub } ?? .newWindow
-        switch Self.navigation(to: url, in: frame) {
+        // Declared non-null, but WebKit has left it nil; nil is not trusted.
+        let source = action.value(forKey: "sourceFrame") as? WKFrameInfo
+        let trusted = source.map { Self.isApp($0) || (frame == .main && $0.isMainFrame) } ?? (frame == .main)
+        switch Self.navigation(to: url, in: frame, trusted: trusted) {
         case .allow: return .allow
         case .openExternally:
             NSWorkspace.shared.open(url)

@@ -7,6 +7,7 @@ enum ShellOpenPolicy {
     private static let blockedExtensions: Set<String> = [
         "command", "tool", "terminal", "fileloc", "webloc", "inetloc", "pkg", "mpkg", "app",
         "scpt", "scptd", "workflow", "action", "sh", "bash", "zsh", "csh", "ksh", "jar", "dylib", "bundle",
+        "url", "jnlp", "mobileconfig", "configprofile", "prefpane", "saver", "shortcut", "webarchive",
     ]
     private static let blockedTypes = ["com.apple.installer-package-archive", "com.apple.finder.fileloc", "com.apple.terminal.shell-script",
                                        "com.apple.web-internet-location", "com.apple.application-script-binary"].compactMap { UTType($0) }

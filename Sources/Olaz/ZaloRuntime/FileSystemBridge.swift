@@ -68,12 +68,12 @@ enum FileSystemBridge {
             try fm.contentsOfDirectory(atPath: try requireExists(path, "readdir")).sorted()
         }
         /// Both ends are checked before anything changes: a refused call must leave the destination alone.
-        /// Replacing an item with itself or with its own child would delete the source first.
+        /// Replacing an item with itself, its own child or its own parent would destroy part of the source first.
         func replace(_ to: String, with source: String, perform: (String, String) throws -> Void) throws {
             let resolved = URL(fileURLWithPath: source).resolvingSymlinksInPath().path
             let target = URL(fileURLWithPath: to).resolvingSymlinksInPath().path
             if resolved == target { return }
-            if resolved.hasPrefix(target + "/") { throw FSError(code: "EINVAL", path: to) }
+            if resolved.hasPrefix(target + "/") || target.hasPrefix(resolved + "/") { throw FSError(code: "EINVAL", path: to) }
             if fm.fileExists(atPath: to) { try fm.removeItem(atPath: to) }
             try perform(source, to)
         }
@@ -135,7 +135,8 @@ enum FileSystemBridge {
             return nil
         }
         both(["$znode.fs.link", "$znode.fsPromise.link"]) { args in
-            try fm.linkItem(atPath: try requireReadable(args.string(0) ?? "", "link"), toPath: try writable(args.string(1) ?? "", "link"))
+            // The link is the same file under another name: changing one changes both, so the source must be writable.
+            try fm.linkItem(atPath: try requireExists(try writable(args.string(0) ?? "", "link"), "link"), toPath: try writable(args.string(1) ?? "", "link"))
             return nil
         }
         bridge.async("$znode.fs.exists") { args in exists(args.string(0) ?? "") }

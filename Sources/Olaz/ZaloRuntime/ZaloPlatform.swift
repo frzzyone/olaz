@@ -104,7 +104,8 @@ final class ZaloPlatform {
 
     /// Symlinks are resolved on both sides first: a link inside an allowed folder must not lead out of it.
     private static func contains(_ path: String, in roots: [String]) -> Bool {
-        guard path.hasPrefix("/") else { return false }
+        // After a link, the kernel resolves `..` from the link's target; resolving it by name would check another path.
+        guard path.hasPrefix("/"), !path.split(separator: "/").contains("..") else { return false }
         let resolved = canonical(path)
         return roots.map(canonical).contains { resolved == $0 || resolved.hasPrefix($0 + "/") }
     }

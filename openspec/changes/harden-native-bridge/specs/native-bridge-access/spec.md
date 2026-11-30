@@ -66,6 +66,14 @@ The main frame SHALL load only `zalo-app://local` pages and `about:blank`. Subfr
 - **WHEN** the main frame navigates to a `data:` or `blob:` URL
 - **THEN** the navigation is cancelled
 
+#### Scenario: App page chosen by a foreign frame
+- **WHEN** a frame outside the app origin navigates any frame to an app page
+- **THEN** the navigation is cancelled
+
+#### Scenario: File picker opened by a foreign frame
+- **WHEN** a frame outside the app origin opens a file picker while the user's pick is pending
+- **THEN** it receives no files and the pick stays available to the app
+
 #### Scenario: Subframe to another scheme
 - **WHEN** a subframe navigates to `http`, `file` or a custom scheme
 - **THEN** the navigation is cancelled and nothing is opened externally

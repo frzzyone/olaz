@@ -34,11 +34,11 @@ Renderer file reads SHALL be confined to Olaz's data folder, temp folder, screen
 - **THEN** access is refused
 
 #### Scenario: Relative or empty path
-- **WHEN** the path is empty or not absolute
+- **WHEN** the path is empty, not absolute, or has a `..` component
 - **THEN** access is refused
 
 ### Requirement: Moving a file needs write access at both ends
-A move SHALL require both source and destination to be writable by the renderer. A copy or hard link SHALL require a readable source and a writable destination.
+A move or hard link SHALL require both source and destination to be writable by the renderer. A copy SHALL require a readable source and a writable destination.
 
 #### Scenario: Move from outside
 - **WHEN** the renderer moves a file from outside the writable folders into Downloads
@@ -47,6 +47,10 @@ A move SHALL require both source and destination to be writable by the renderer.
 #### Scenario: Move out of a read-only folder
 - **WHEN** the renderer moves a file out of the installed runtime
 - **THEN** the call fails with `EACCES`
+
+#### Scenario: Link out of a read-only folder
+- **WHEN** the renderer hard-links a file from a folder it may only read
+- **THEN** the call fails with `EACCES`, because writing to the link would change the original
 
 ### Requirement: A refused operation leaves the destination intact
 The system SHALL validate both ends of a move or copy before it changes anything.
@@ -63,8 +67,8 @@ A move or copy SHALL NOT delete its source by replacing a destination that is, o
 - **THEN** the call succeeds and the file is unchanged
 
 #### Scenario: Onto its own folder
-- **WHEN** a file is moved or copied onto a folder that contains it
-- **THEN** the call fails with `EINVAL` and the file is unchanged
+- **WHEN** an item is moved or copied onto a folder that contains it, or onto something inside itself
+- **THEN** the call fails with `EINVAL` and nothing is changed
 
 ### Requirement: Opening a path never runs code
 `openPath` SHALL open only documents and plain folders inside the readable folders. It SHALL NOT open an application, package, script, installer, internet-location file or executable file.
@@ -88,6 +92,17 @@ A move or copy SHALL NOT delete its source by replacing a destination that is, o
 #### Scenario: Outside the folders
 - **WHEN** the renderer opens or reveals a path outside the readable folders
 - **THEN** nothing is opened or revealed and the call returns false
+
+### Requirement: Renderer SQL stays in its own database
+Renderer SQL SHALL NOT attach another database file or write a database to a path it names.
+
+#### Scenario: Attach or export
+- **WHEN** renderer SQL runs `ATTACH` with a file name or expression, or `VACUUM INTO`
+- **THEN** the statement fails and no other file is read or created
+
+#### Scenario: Ordinary maintenance
+- **WHEN** renderer SQL runs `VACUUM`
+- **THEN** it succeeds
 
 ### Requirement: One rule decides whether a file may run code
 The chat file card, the cloud preview and the renderer's `openPath` SHALL block the same file types.

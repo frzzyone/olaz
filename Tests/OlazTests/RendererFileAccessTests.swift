@@ -191,6 +191,70 @@ struct RendererFileAccessTests {
         #expect(!fm.fileExists(atPath: source))
     }
 
+    /// A hard link shares its file, so linking out of a read-only folder would make that file writable.
+    @Test func linkNeedsAWritableSource() async throws {
+        let cache = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("Olaz/olaz-test-\(UUID()).txt")
+        try fm.createDirectory(at: cache.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("cached".utf8).write(to: cache)
+        defer { try? fm.removeItem(at: cache) }
+        let inside = try file("data/inside.txt")
+        let harness = try HostHarness(files: ["index.html": "<script>window.seen={main:{}}</script>"]) { FileSystemBridge.install(on: $0, platform: platform) }
+        defer { harness.host.shutdown() }
+        _ = try await harness.load(expecting: ["main"])
+        func link(_ from: String, _ to: String) async -> String {
+            await harness.host.evaluate("try{await webkit.messageHandlers.zbridge.postMessage({kind:'call',path:'$znode.fs.link',args:['\(from)','\(to)']});return 'ok'}catch(e){return String(e.message||e)}") as? String ?? "nil"
+        }
+        #expect(await link(cache.path, platform.userData.path + "/l1").hasPrefix("EACCES"))
+        #expect(!fm.fileExists(atPath: platform.userData.path + "/l1"))
+        #expect(await link(inside, platform.userData.path + "/l2") == "ok")
+    }
+
+    /// `..` after a link is resolved by the kernel from the link's target, not from where the path seems to be.
+    @Test func dotDotIsRefused() throws {
+        let outside = base.appendingPathComponent("outside/sub", isDirectory: true)
+        try fm.createDirectory(at: outside, withIntermediateDirectories: true)
+        try fm.createDirectory(at: platform.userData, withIntermediateDirectories: true)
+        let data = platform.userData.path
+        try fm.createSymbolicLink(atPath: data + "/folder", withDestinationPath: outside.path)
+        let source = try file("data/s.txt")
+        for target in [data + "/folder/../new.txt", data + "/folder/../deep/new.txt", data + "/x/../new.txt", data + "/.."] {
+            #expect(try sync("$znode.fsExtra.copySync", [source, target]).error?.hasPrefix("EACCES") == true, "\(target)")
+            #expect(!platform.isReadable(target) && !platform.isWritable(target), "\(target)")
+        }
+        #expect(try sync("$znode.fsExtra.ensureDirSync", [data + "/folder/../made/a"]).error?.hasPrefix("EACCES") == true)
+        #expect(try fm.contentsOfDirectory(atPath: base.appendingPathComponent("outside").path) == ["sub"])
+        #expect(platform.isReadable(data + "/..hidden") && platform.isReadable(data + "/a..b"))
+    }
+
+    @Test func folderOntoItsOwnDescendantKeepsBoth() throws {
+        let leaf = try file("data/tree/sub/leaf.txt", "keep me")
+        let tree = platform.userData.path + "/tree"
+        for member in ["$znode.fsExtra.renameSync", "$znode.fsExtra.copySync"] {
+            #expect(try sync(member, [tree, tree + "/sub"]).error?.hasPrefix("EINVAL") == true)
+            #expect(text(leaf) == "keep me")
+        }
+    }
+
+    @Test func databasesOutsideAreNotReachableThroughSQL() async throws {
+        let host = SQLiteHost(root: platform.userData.appendingPathComponent("sqlite"))
+        let other = SQLiteHost(root: base.appendingPathComponent("outside"))
+        _ = try await other.open("victim", requestedVersion: nil, sessional: false)
+        _ = try await other.run("victim", .init(query: "CREATE TABLE t (x)", params: []))
+        await other.closeAll()
+        let victim = base.appendingPathComponent("outside/victim.db").path, planted = base.appendingPathComponent("outside/planted.db").path
+        _ = try await host.open("mine", requestedVersion: nil, sessional: false)
+        _ = try await host.run("mine", .init(query: "CREATE TABLE t (x)", params: []))
+        for (query, params) in [("ATTACH DATABASE '\(victim)' AS v", []), ("ATTACH DATABASE ? AS w", [victim]), ("ATTACH ('\(victim)' || '') AS x", []),
+                                ("VACUUM INTO '\(planted)'", []), ("VACUUM INTO ?", [planted])] as [(String, [Any])] {
+            await #expect(throws: SQLiteHost.SQLiteError.self, "\(query)") { try await host.run("mine", .init(query: query, params: params)) }
+        }
+        #expect(!fm.fileExists(atPath: planted))
+        _ = try await host.run("mine", .init(query: "VACUUM", params: []))      // ordinary maintenance still works
+        _ = try await host.run("mine", .init(query: "INSERT INTO t VALUES (1)", params: []))
+        #expect(try await host.all("mine", .init(query: "SELECT x FROM t", params: [])).count == 1)
+        await host.closeAll()
+    }
+
     // MARK: Opening
 
     func open(_ path: String, _ operation: String = "openPath") -> (result: Bool, opened: [String], revealed: [String]) {
@@ -207,7 +271,7 @@ struct RendererFileAccessTests {
     }
 
     @Test func codeIsRevealedInstead() throws {
-        for name in ["a.command", "a.COMMAND", "a.terminal", "a.pkg", "a.sh", "a.py", "a.webloc", "a.inetloc", "a.fileloc", "a.jar", "a.applescript"] {
+        for name in ["a.command", "a.COMMAND", "a.terminal", "a.pkg", "a.sh", "a.py", "a.webloc", "a.url", "a.mobileconfig", "a.configprofile", "a.prefPane", "a.saver", "a.jnlp", "a.shortcut", "a.webarchive", "a.inetloc", "a.fileloc", "a.jar", "a.applescript"] {
             let path = try file("data/" + name)
             #expect(open(path) == (false, [], [path]), "\(name)")
         }
