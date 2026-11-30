@@ -26,6 +26,9 @@ The hosted test of the real list found two things the simulation could not: `scr
 
 ## Risks
 
-- [Pages the reader never reaches] → at most three screens, one at a time, only after scrolling.
+- [Pages the reader never reaches] → at most eight screens and five waiting pages, one at a time, only after scrolling.
 - [A jump leaves a gap between two loaded ranges] → the list never shows two ranges as one (2.2).
-- [One page ahead, not more] → nothing is requested while a page waits to be shown, so a reader who flicks without a pause reaches the top after one page. To be lifted, with a limit, if that is felt (1.5).
+
+## Measured
+
+2026-12-01, live: a page of 50 took 0.54 to 0.93 s (median 0.70, 6 pages). The user: smoother, "unless I scroll really fast". Hence eight screens instead of three, pages that wait while the next is requested (at most five), and posting a page as soon as the official loader returns.

@@ -23,5 +23,5 @@ None.
 ## Impact
 
 - Code: `ChatView` (message list), `chat-adapter.js` (`loadMore`; later jump and newer pages), shared media list, viewer, pinned bar.
-- Network: only the official loader, with the same requests as today. Some pages are requested that the reader does not reach: at most three screens' worth, and none when a chat is merely opened.
+- Network: only the official loader, with the same requests as today. Some pages are requested that the reader does not reach: at most eight screens' worth, counting what waits, and none when a chat is merely opened.
 - Out of scope: search results, and loading several pages in one request.

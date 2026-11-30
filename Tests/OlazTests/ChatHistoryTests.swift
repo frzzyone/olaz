@@ -7,8 +7,8 @@ import Testing
     private func message(_ n: Int) -> ChatMessage { Fixture.message(n) }
 
     @Test func theBandIsWideOnlyAwayFromTheNewestMessages() {
-        #expect(ChatHistory.wantsOlder(top: 2300, visible: 800, fromBottom: 5000))
-        #expect(!ChatHistory.wantsOlder(top: 2500, visible: 800, fromBottom: 5000))
+        #expect(ChatHistory.wantsOlder(top: 6300, visible: 800, fromBottom: 5000))
+        #expect(!ChatHistory.wantsOlder(top: 6500, visible: 800, fromBottom: 5000))
         #expect(!ChatHistory.wantsOlder(top: 2300, visible: 800, fromBottom: 100), "a chat that was only opened")
         #expect(ChatHistory.wantsOlder(top: 100, visible: 800, fromBottom: 100), "a history too short to scroll")
         #expect(ChatHistory.wantsOlder(top: 100, visible: 20, fromBottom: 5000), "never narrower than the pull distance")
@@ -36,7 +36,7 @@ import Testing
 
     @Test func aRowThatLeftTheScreenIsNotAPlace() {
         let frames = RowFrames()
-        frames.moved(top: 0, content: 2000, visible: 500)
+        frames.moved(top: 0, content: 2000, visible: 500, fromBottom: 1500)
         frames.set("gone", CGRect(x: 0, y: 10, width: 100, height: 40))   // still says it is at the top
         frames.set("a", CGRect(x: 0, y: 50, width: 100, height: 40))
         frames.set("b", CGRect(x: 0, y: 90, width: 100, height: 40))
@@ -47,11 +47,12 @@ import Testing
     }
 
     @Test func requestsNeedRoomAndOneAtATime() {
-        func may(_ inBand: Bool = true, more: Bool = true, loading: Bool = false, held: Bool = false, count: Int = 5, unattended: Int = 0) -> Bool {
+        func may(_ inBand: Bool = true, more: Bool = true, loading: Bool = false, held: Int = 0, count: Int = 5, unattended: Int = 0) -> Bool {
             ChatHistory.mayRequest(inBand: inBand, hasMore: more, loading: loading, held: held, count: count, unattended: unattended)
         }
         #expect(may())
-        #expect(!may(false) && !may(more: false) && !may(loading: true) && !may(held: true) && !may(count: 0))
+        #expect(!may(false) && !may(more: false) && !may(loading: true) && !may(count: 0))
+        #expect(may(held: 4) && !may(held: 5), "pages that wait are limited")
         #expect(may(unattended: 4) && !may(unattended: 5))
     }
 }
@@ -185,6 +186,61 @@ private enum Fixture {
         NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: scroll)
         await host.settle(400)
         #expect(host.frames.content > content + 1500, "shown once the view rests")
+    }
+
+    /// A long flick: pages keep coming while the first ones wait, up to the limit, and all are shown at the pause.
+    @Test func pagesPileUpWhileTheViewMoves() async throws {
+        let host = Host()
+        await host.settle(800)
+        await host.up(1800)
+        await host.settle(200)
+        let scroll = try #require(host.scroll)
+        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+        await host.settle(100)
+        let content = host.frames.content
+        for _ in 0..<9 { let asked = host.requests; host.land(4); await host.settle(160); if host.requests == asked { break } }
+        #expect(host.requests == 5, "\(host.requests)")
+        #expect(abs(host.frames.content - content) < 300)
+        let before = host.onScreen
+        NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: scroll)
+        await host.settle(500)
+        let now = host.onScreen
+        #expect(host.frames.content > content + 1000)
+        #expect(before.allSatisfy { id, y in now[id].map { abs($0 - y) < 2 } == true }, "\(before) \(now)")
+    }
+
+    /// A pause while a page is on its way: what waits is shown, the one on its way waits in its turn, and the count starts over.
+    @Test func everyFlickGetsItsOwnPages() async throws {
+        let host = Host()
+        await host.settle(800)
+        await host.up(1800)
+        await host.settle(200)
+        let scroll = try #require(host.scroll)
+        for round in 1...3 {
+            NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+            await host.settle(60)
+            let content = host.frames.content, asked = host.requests
+            for _ in 0..<2 { host.land(2); await host.settle(160) }
+            #expect(abs(host.frames.content - content) < 100, "round \(round): waits while moving")
+            #expect(host.requests == asked + 2, "round \(round): \(host.requests - asked)")
+            NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: scroll)
+            await host.settle(200)
+            #expect(host.frames.content > content + 100, "round \(round): shown at the pause")
+        }
+    }
+
+    /// Enough is enough: eight screens ahead, counting what waits.
+    @Test func aBigPageIsEnough() async throws {
+        let host = Host()
+        await host.settle(800)
+        await host.up(1800)
+        await host.settle(200)
+        let scroll = try #require(host.scroll)
+        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+        host.land(120)
+        await host.settle(300)
+        #expect(host.requests == 1)
+        NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: scroll)
     }
 
     @Test func aRequestThatBringsNothingDoesNotBlockTheNext() async {

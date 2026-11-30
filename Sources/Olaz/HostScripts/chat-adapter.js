@@ -1347,6 +1347,7 @@
       try {
         const res = await cc._loadMoreMessages();
         if (Array.isArray(res)) loaded = res.length;
+        if (track.id === convId && loaded) flush();   // the reader waits for it: no 150 ms of gathering changes
       } catch (e) { diag('loadMore ' + scrubErr(e)); }
       await waitFor(() => !loading(), 15000);
       await sleep(100);

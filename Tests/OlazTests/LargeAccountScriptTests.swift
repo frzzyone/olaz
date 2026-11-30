@@ -75,6 +75,22 @@ var webkit = { messageHandlers: { zstate: { postMessage: function (s) { posts.pu
         #expect(h.text("JSON.stringify(posts.map(function (p) { return p.chat.removed; }))") == #"[["902"]]"#)
     }
 
+    /// The page goes to Swift as soon as the official loader has it, not after the pause that gathers changes.
+    @Test func anOlderPageIsPostedAtOnce() {
+        let h = harness()
+        _ = h.runUntilSettled("open", "window.__zaloChat.open('u2')", step: 200)
+        settle(h)
+        h.ctx.evaluateScript("""
+        posts = [];
+        chat.chatboxController._loadMoreMessages = async function () { convs.u2 = Object.assign({}, convs.u2, { messages: [text('899', 'u2')].concat(convs.u2.messages) }); tick(); return [1]; };
+        window.__zaloChat.loadMore('u2');
+        """)
+        h.pump(steps: 1, step: 1)
+        #expect(h.text("JSON.stringify(changedIds())") == #"["899"]"#)
+        settle(h)
+        #expect(h.text("JSON.stringify(changedIds())") == #"["899"]"#, "and only once")
+    }
+
     @Test func olderMessagesWaitForTheOfficialLoader() {
         let h = harness()
         _ = h.runUntilSettled("open", "window.__zaloChat.open('u2')", step: 200)

@@ -318,11 +318,13 @@ private final class RowCache {
 enum ChatHistory {
     /// Pages requested without any scrolling before it stops (a position that could not be restored must not page on and on).
     static let unattendedLimit = 5
+    /// Pages that wait for the view to rest, while it moves.
+    static let heldLimit = 5
 
-    /// Within three screens of the oldest message. Next to the newest messages only 120 points: a chat that is merely
+    /// Within eight screens of the oldest message (a page takes 0.5 to 0.9 s, and a flick covers one in less). Next to the newest messages only 120 points: a chat that is merely
     /// opened requests nothing beyond what fills the view.
     static func wantsOlder(top: CGFloat, visible: CGFloat, fromBottom: CGFloat) -> Bool {
-        top < (fromBottom < 160 ? 120 : max(120, visible * 3))
+        top < (fromBottom < 160 ? 120 : max(120, visible * 8))
     }
 
     /// The messages from `first` on: older ones that arrived since it was noted are held back.
@@ -338,8 +340,8 @@ enum ChatHistory {
         abs(visible - height) < 1 ? nil : UnitPoint(x: 0.5, y: y / (visible - height))
     }
 
-    static func mayRequest(inBand: Bool, hasMore: Bool, loading: Bool, held: Bool, count: Int, unattended: Int) -> Bool {
-        inBand && hasMore && !loading && !held && count > 0 && unattended < unattendedLimit
+    static func mayRequest(inBand: Bool, hasMore: Bool, loading: Bool, held: Int, count: Int, unattended: Int) -> Bool {
+        inBand && hasMore && !loading && held < heldLimit && count > 0 && unattended < unattendedLimit
     }
 }
 
@@ -353,13 +355,14 @@ enum ChatHistory {
     private(set) var content: CGFloat = 0
     /// The height between the bars above and below the list, which is what `frame(in: .scrollView)` and `scrollTo` go by.
     private(set) var visible: CGFloat = 0
+    private(set) var fromBottom: CGFloat = 0
     /// When older messages were last put into the list: the scrolling that follows is not the reader's.
     var shownAt = Date.distantPast
 
     func set(_ id: String, _ frame: CGRect) { rows[id] = frame }
 
-    func moved(top: CGFloat, content: CGFloat, visible: CGFloat) {
-        (self.top, self.content, self.visible) = (top, content, visible)
+    func moved(top: CGFloat, content: CGFloat, visible: CGFloat, fromBottom: CGFloat) {
+        (self.top, self.content, self.visible, self.fromBottom) = (top, content, visible, fromBottom)
         if rows.count > 300 { rows = rows.filter { ids.contains($0.key) } }
     }
 
@@ -398,6 +401,7 @@ struct MessageList: View {
     @State private var moving = false
     /// The first message shown while an older page is requested or waiting to be shown (`ChatHistory.shown`).
     @State private var heldFrom: String?
+    @State private var heldPages = 0
     @State private var unattended = 0
 
     private var id: String { conversation.id }
@@ -459,7 +463,7 @@ struct MessageList: View {
                 // A mouse wheel has no scroll phases, so the reader's scrolling is told by the position as well.
                 if unattended > 0, abs(m.content - frames.content) < 1, abs(m.top - frames.top) > 1,
                    Date.now.timeIntervalSince(frames.shownAt) > 0.3 { unattended = 0 }
-                frames.moved(top: m.top, content: m.content, visible: m.visible - m.insets)
+                frames.moved(top: m.top, content: m.content, visible: m.visible - m.insets, fromBottom: m.fromBottom)
                 if band != inBand { inBand = band }
                 if top != atTop { atTop = top }
                 // Only user scrolling (not content growth) changes "near bottom".
@@ -483,6 +487,7 @@ struct MessageList: View {
                 maybeLoadOlder()
             }
             .onChange(of: all.first?.id) { _, _ in
+                if heldFrom != nil { heldPages += 1 }
                 endLoading()
                 maybeLoadOlder()
             }
@@ -514,7 +519,7 @@ struct MessageList: View {
             .onChange(of: jumpTarget) { _, target in
                 guard let target else { return }
                 jumpTarget = nil
-                heldFrom = nil   // it may be in the page that waits
+                (heldFrom, heldPages) = (nil, 0)   // it may be in a page that waits
                 DispatchQueue.main.async { withAnimation(.snappy(duration: 0.3)) { proxy.scrollTo(target, anchor: .center) } }
             }
             // The tour's message step points at the newest row: make sure it exists in the lazy stack.
@@ -546,8 +551,12 @@ struct MessageList: View {
     }
 
     private func mayRequest() -> Bool {
-        ChatHistory.mayRequest(inBand: inBand, hasMore: engine.hasMoreHistory[id] ?? false, loading: loadingOlder, held: heldFrom != nil,
-                               count: engine.messages[id]?.count ?? 0, unattended: unattended)
+        let all = engine.messages[id] ?? [], shown = ChatHistory.shown(all, from: heldFrom).count
+        // What waits counts as loaded: its height is a guess from what is shown.
+        let waiting = shown > 0 ? frames.content / CGFloat(shown) * CGFloat(all.count - shown) : 0
+        let wanted = inBand && ChatHistory.wantsOlder(top: frames.top + waiting, visible: frames.visible, fromBottom: frames.fromBottom)
+        return ChatHistory.mayRequest(inBand: wanted, hasMore: engine.hasMoreHistory[id] ?? false, loading: loadingOlder, held: heldPages,
+                                      count: all.count, unattended: unattended)
     }
 
     private func maybeLoadOlder() {
@@ -557,7 +566,7 @@ struct MessageList: View {
             // Near the newest messages the position is not settled while a chat opens.
             try? await Task.sleep(for: .milliseconds(nearBottom ? 250 : 30))
             guard !Task.isCancelled, mayRequest() else { return }
-            heldFrom = engine.messages[id]?.first?.id
+            if heldFrom == nil { heldFrom = engine.messages[id]?.first?.id }
             loadingOlder = true
             if let requestOlder { requestOlder(id) } else { engine.loadOlderMessages(id) }
             try? await Task.sleep(for: .seconds(6)) // give up the spinner if nothing arrives
@@ -572,10 +581,11 @@ struct MessageList: View {
         showOlder()
     }
 
-    /// Puts a page that arrived into the list, unless that would disturb a moving view.
+    /// Puts the pages that arrived into the list, unless that would disturb a moving view.
     private func showOlder() {
-        guard !loadingOlder, heldFrom != nil, ChatHistory.mayShow(moving: moving, atTop: atTop) else { return }
-        heldFrom = nil
+        guard heldFrom != nil, ChatHistory.mayShow(moving: moving, atTop: atTop) else { return }
+        heldFrom = loadingOlder ? engine.messages[id]?.first?.id : nil   // the one on its way waits in its turn
+        heldPages = 0
     }
 }
 

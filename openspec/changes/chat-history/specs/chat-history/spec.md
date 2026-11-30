@@ -6,7 +6,7 @@
 While the reader scrolls back, Olaz SHALL request the next older page before the top is reached, one request at a time.
 
 #### Scenario: Scrolling back
-- **WHEN** the reader is away from the newest messages and within three screens of the oldest loaded one
+- **WHEN** the reader is away from the newest messages and within eight screens of the oldest loaded one
 - **THEN** the next page is requested without a further wait
 
 #### Scenario: Opening a chat
