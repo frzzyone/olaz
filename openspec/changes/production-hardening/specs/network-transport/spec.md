@@ -1,0 +1,81 @@
+# Spec Delta
+
+## Purpose
+
+Makes native transfers complete or failed, never silently partial, and keeps one connection's trouble from affecting the rest.
+
+## ADDED Requirements
+
+### Requirement: Incomplete transfers are never kept
+A transfer that was cancelled, stalled or cut short SHALL NOT be stored or reported as complete.
+
+#### Scenario: Cancelled download
+- **WHEN** a download is cancelled before its last byte
+- **THEN** no file remains under its final name, and the next request downloads it again
+
+#### Scenario: Stalled stream
+- **WHEN** a stream stops before its end
+- **THEN** the helper reports an error, not completion
+
+### Requirement: Large responses do not freeze networking
+Handling a response SHALL take time proportional to its size.
+
+#### Scenario: Large response
+- **WHEN** a 32 MB response arrives
+- **THEN** it is delivered within seconds, and realtime frames keep flowing
+
+### Requirement: One stalled peer does not block others
+A WebSocket peer that stops reading SHALL NOT delay other requests or the user interface.
+
+#### Scenario: Peer stops reading
+- **WHEN** a socket's peer stops reading while data is being sent
+- **THEN** other requests are answered and the main thread stays responsive
+
+### Requirement: A helper that does not answer is abandoned
+Starting the helper SHALL be bounded in time.
+
+#### Scenario: Mute helper
+- **WHEN** the helper starts but never answers
+- **THEN** requests fall back within seconds of the stated limit
+
+### Requirement: The helper exits with Olaz
+The helper SHALL exit, closing its connections, soon after Olaz ends for any reason.
+
+#### Scenario: Force quit
+- **WHEN** Olaz is killed
+- **THEN** its helper is gone within ten seconds
+
+### Requirement: Sockets belong to one page
+A page's sockets SHALL end with it, and socket identifiers SHALL NOT collide between pages or page loads.
+
+#### Scenario: Renderer crash
+- **WHEN** a page is reloaded after a crash and opens its first socket
+- **THEN** the socket connects
+
+### Requirement: Dead connections are replaced
+After the machine wakes or its network path changes, requests SHALL NOT reuse connections from before.
+
+#### Scenario: Wake from sleep
+- **WHEN** the machine wakes and the old path is dead
+- **THEN** the next request uses a new connection
+
+### Requirement: A request is not sent twice
+A request that may have reached the server SHALL NOT be repeated unless it is safe to repeat.
+
+#### Scenario: Helper lost during a POST
+- **WHEN** the helper dies after accepting a POST
+- **THEN** the page receives an error, and the POST is not sent again
+
+### Requirement: Cookies stay in their domain
+A response SHALL only set cookies for its own host or a parent domain of it.
+
+#### Scenario: Foreign domain
+- **WHEN** a response from another site sets a cookie for a Zalo domain
+- **THEN** the cookie is ignored
+
+### Requirement: Outgoing requests keep their fingerprint
+Reliability changes SHALL NOT alter request headers, header order or the TLS hello.
+
+#### Scenario: Before and after
+- **WHEN** the same request or socket upgrade is made before and after the change
+- **THEN** the bytes the server sees for headers and hello have the same shape
