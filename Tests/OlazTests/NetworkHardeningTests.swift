@@ -89,6 +89,72 @@ final class CountingServer: @unchecked Sendable {
 struct NetworkHardeningTests {
     static let head = #"out("RESHEAD $id {\"status\":200,\"headers\":[[\"Content-Length\",\"1000\"]]}\nCHUNK $id 3\nabc");"#
 
+    // MARK: 3.1 Transfers
+
+    private func loader(_ helper: FakeHelper) -> MediaLoader {
+        MediaLoader(cacheDirectory: helper.directory.appendingPathComponent("cache"), fingerprint: helper.proxy)
+    }
+
+    private func published(_ loader: MediaLoader) -> [String] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: loader.filesDirectory.path)) ?? []).sorted()
+    }
+
+    @Test func cancelledDownloadIsNotKept() async throws {
+        let helper = try FakeHelper("if ($cmd eq 'REQ') { \(Self.head) }")
+        defer { helper.stop() }
+        let loader = loader(helper)
+        let url = URL(string: "https://127.0.0.1:1/file.bin")!
+        for attempt in 1...2 {
+            let task = Task { try await loader.localFile(for: url) }
+            #expect(await eventually { helper.logged("REQ").count == attempt })
+            try await Task.sleep(for: .milliseconds(300))
+            task.cancel()
+            await #expect(throws: CancellationError.self) { try await task.value }
+            // The flight may still be cleaning up after the caller was let go.
+            #expect(await eventually { published(loader).isEmpty }, "\(published(loader))")
+            #expect(await eventually { helper.logged("CANCEL").count == attempt }, "the transfer went on upstream")
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(published(loader).isEmpty)
+    }
+
+    @Test func streamWithoutEndIsNotKept() async throws {
+        let helper = try FakeHelper()
+        defer { helper.stop() }
+        let (events, body) = AsyncThrowingStream<FingerprintProxy.StreamEvent, Error>.makeStream()
+        body.yield(.chunk(Data("abc".utf8)))
+        body.finish()
+        let head = FingerprintProxy.ResponseHead(status: 200, statusText: "", headers: [], url: "")
+        await #expect(throws: (any Error).self) {
+            try await loader(helper).streamToPartFile(events, directory: helper.directory, progress: nil, head: head)
+        }
+        let left = try FileManager.default.contentsOfDirectory(atPath: helper.directory.path).filter { $0.hasSuffix(".part") }
+        #expect(left.isEmpty)
+    }
+
+    @Test func refusedStreamIsCancelledUpstream() async throws {
+        let helper = try FakeHelper(#"if ($cmd eq 'REQ') { out("RESHEAD $id {\"status\":404}\nCHUNK $id 3\nabc") }"#)
+        defer { helper.stop() }
+        await #expect(throws: (any Error).self) { try await loader(helper).localFile(for: URL(string: "https://127.0.0.1:1/f")!) }
+        #expect(await eventually { helper.logged("CANCEL").count == 1 })
+    }
+
+    @Test func cancelledRequestsAreNeverSent() async throws {
+        let helper = try FakeHelper()
+        defer { helper.stop() }
+        #expect(await helper.proxy.ready(seconds: 5))
+        let request = FingerprintProxy.Request(url: URL(string: "http://127.0.0.1:1/")!)
+        for streaming in [false, true] {
+            let task = Task {
+                withUnsafeCurrentTask { $0?.cancel() }
+                if streaming { _ = try await helper.proxy.stream(request) } else { _ = try await helper.proxy.perform(request) }
+            }
+            await #expect(throws: CancellationError.self) { try await task.value }
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(helper.logged("REQ").isEmpty)
+    }
+
     // MARK: 3.2 Frames
 
     @Test func largeResponseIsParsedInLinearTime() async throws {

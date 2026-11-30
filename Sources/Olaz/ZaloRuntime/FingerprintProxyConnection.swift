@@ -313,6 +313,10 @@ extension FingerprintProxy {
         private func startStreamBody(_ id: String, _ head: ResponseHead) {
             guard let pendingHead = takePending(&pendingStreamHeads, id: id) else { return }
             let (stream, bodyContinuation) = AsyncThrowingStream<StreamEvent, Swift.Error>.makeStream()
+            // A consumer that is cancelled or drops the body ends the transfer upstream too.
+            bodyContinuation.onTermination = { [weak self] reason in
+                if case .cancelled = reason { self?.cancel(id) }
+            }
             stateLock.lock()
             activeStreams[id] = bodyContinuation
             stateLock.unlock()

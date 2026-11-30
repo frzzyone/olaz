@@ -12,6 +12,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -166,6 +167,93 @@ func openSocket(c *client, id, address string) {
 func waitClosed(conn net.Conn) { _, _ = io.Copy(io.Discard, conn) }
 
 const okResponse = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nhi"
+
+// ---- Transfers ----
+
+func TestStalledStreamIsAnError(t *testing.T) {
+	address := serve(t, func(conn net.Conn, _ string) {
+		io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\nabc")
+		waitClosed(conn)
+	})
+	c := newClient(t)
+	c.request("a", httpRequestSpec{URL: "http://" + address + "/", Stream: true, IdleMs: 500})
+	if f := c.expect(5*time.Second, "a", "END", "ERR"); f.command != "ERR" || !strings.Contains(f.rest, "timeout") {
+		t.Fatalf("stalled stream ended with %s %s", f.command, f.rest)
+	}
+}
+
+func TestCancelledStreamIsAnError(t *testing.T) {
+	closed := make(chan struct{})
+	address := serve(t, func(conn net.Conn, _ string) {
+		io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\nabc")
+		waitClosed(conn)
+		close(closed)
+	})
+	c := newClient(t)
+	c.request("a", httpRequestSpec{URL: "http://" + address + "/", Stream: true})
+	c.expect(5*time.Second, "a", "CHUNK")
+	c.send("CANCEL a\n")
+	if f := c.expect(5*time.Second, "a", "END", "ERR"); f.command != "ERR" {
+		t.Fatalf("cancelled stream ended with %s", f.command)
+	}
+	<-closed
+}
+
+func TestCancelRightAfterRequestIsNotLost(t *testing.T) {
+	address := serve(t, func(conn net.Conn, _ string) { waitClosed(conn) })
+	c := newClient(t)
+	for i := range 50 {
+		id := fmt.Sprintf("r%d", i)
+		c.request(id, httpRequestSpec{URL: "http://" + address + "/"})
+		c.send("CANCEL " + id + "\n")
+		c.expect(5*time.Second, id, "ERR")
+	}
+}
+
+func TestFirstByteTimeout(t *testing.T) {
+	for name, head := range map[string]string{"no headers": "", "no body": "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n"} {
+		t.Run(name, func(t *testing.T) {
+			address := serve(t, func(conn net.Conn, _ string) { io.WriteString(conn, head); waitClosed(conn) })
+			c := newClient(t)
+			c.request("a", httpRequestSpec{URL: "http://" + address + "/", Stream: true, IdleMs: 30000, FirstByteMs: 500})
+			if f := c.expect(5*time.Second, "a", "END", "ERR"); f.command != "ERR" || !strings.Contains(f.rest, "timeout") {
+				t.Fatalf("%s %s", f.command, f.rest)
+			}
+		})
+	}
+}
+
+func TestSteadyStreamHasNoTotalDeadline(t *testing.T) {
+	old := defaultRequestTimeout
+	defaultRequestTimeout = time.Second
+	clientsOnce = sync.Once{} // a client-wide timeout would come from it
+	defer func() { defaultRequestTimeout, clientsOnce = old, sync.Once{} }()
+	address := serve(t, func(conn net.Conn, _ string) {
+		io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\n")
+		for range 20 {
+			io.WriteString(conn, "x")
+			time.Sleep(100 * time.Millisecond)
+		}
+	})
+	c := newClient(t)
+	c.request("a", httpRequestSpec{URL: "http://" + address + "/", Stream: true, IdleMs: 900})
+	if f := c.expect(5*time.Second, "a", "END", "ERR"); f.command != "END" {
+		t.Fatalf("steady stream was cut: %s", f.rest)
+	}
+}
+
+func TestRequestTimeoutSaysTimeout(t *testing.T) {
+	for name, head := range map[string]string{"no headers": "", "no body": "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n"} {
+		t.Run(name, func(t *testing.T) {
+			address := serve(t, func(conn net.Conn, _ string) { io.WriteString(conn, head); waitClosed(conn) })
+			c := newClient(t)
+			c.request("a", httpRequestSpec{URL: "http://" + address + "/", TimeoutMs: 300})
+			if f := c.expect(5*time.Second, "a", "RES", "ERR"); f.command != "ERR" || !strings.Contains(f.rest, "timeout") {
+				t.Fatalf("%s %s", f.command, f.rest)
+			}
+		})
+	}
+}
 
 // ---- WebSockets ----
 
