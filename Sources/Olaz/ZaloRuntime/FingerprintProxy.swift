@@ -75,6 +75,7 @@ final class FingerprintProxy {
     private var state: State = .idle
     private var process: Process?
     private var restartAttempts = 0
+    private var lastCrash = Date.distantPast
     /// Events for open websockets, by session id ("w<NetworkProxy id>").
     private var webSocketHandlers: [String: ((WSEvent) -> Void)] = [:]
 
@@ -223,8 +224,15 @@ final class FingerprintProxy {
         guard case .ready(let current) = state, current === ended else { return }
         let status = process.isRunning ? "running" : "\(process.terminationStatus)" // raises while running
         fpLog.error("fingerprint helper exited (status \(status, privacy: .public)) \(stderrTail.joined(separator: " | "), privacy: .public)")
-        state = .failed("helper exited", retryAt: Date().addingTimeInterval(retryDelay()))
-        restartAttempts += 1
+        // The next request starts it again: until then requests would go out on the other stack. One that keeps dying is
+        // given time.
+        if Date().timeIntervalSince(lastCrash) > 30 {
+            state = .idle
+        } else {
+            state = .failed("helper exited", retryAt: Date().addingTimeInterval(retryDelay()))
+            restartAttempts += 1
+        }
+        lastCrash = Date()
         self.process = nil
         failSockets("helper exited")
     }
@@ -250,6 +258,26 @@ final class FingerprintProxy {
         }
     }
 
+    nonisolated static func routeIdentity(interfaces: [String], gateways: [String], addresses: [String: [String]]) -> String {
+        let primary = interfaces.first ?? ""
+        return ([primary] + gateways + (addresses[primary] ?? []).sorted()).joined(separator: " ")
+    }
+
+    /// IPv4 only: IPv6 privacy addresses rotate while connections made from the old one go on.
+    nonisolated static func localAddresses() -> [String: [String]] {
+        var list: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&list) == 0 else { return [:] }
+        defer { freeifaddrs(list) }
+        var found: [String: [String]] = [:]
+        for entry in sequence(first: list, next: { $0?.pointee.ifa_next }).compactMap({ $0?.pointee }) {
+            guard let address = entry.ifa_addr, address.pointee.sa_family == sa_family_t(AF_INET) else { continue }
+            var text = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            guard getnameinfo(address, socklen_t(address.pointee.sa_len), &text, socklen_t(text.count), nil, 0, NI_NUMERICHOST) == 0 else { continue }
+            found[String(cString: entry.ifa_name), default: []].append(String(decoding: text.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self))
+        }
+        return found
+    }
+
     private var pathTrigger = PathTrigger()
     private var pathMonitor: NWPathMonitor?
     private var wakeObserver: NSObjectProtocol?
@@ -267,7 +295,8 @@ final class FingerprintProxy {
         let monitor = NWPathMonitor()
         monitor.pathUpdateHandler = { [weak self] path in
             let usable = path.status == .satisfied
-                ? (path.availableInterfaces.map(\.name) + path.gateways.map { "\($0)" }).joined(separator: " ") : nil
+                ? Self.routeIdentity(interfaces: path.availableInterfaces.map(\.name), gateways: path.gateways.map { "\($0)" },
+                                     addresses: Self.localAddresses()) : nil
             MainActor.assumeIsolated {
                 guard let self, self.pathTrigger.report(usable) else { return }
                 self.networkChanged()

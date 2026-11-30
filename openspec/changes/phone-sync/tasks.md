@@ -21,5 +21,5 @@ Each test must be seen failing before its fix.
 
 ## 4. Integration
 
-- [ ] 4.1 Full suite, and an independent review. Verify: findings resolved or listed
+- [x] 4.1 Full suite, and an independent review. Verify: findings resolved or listed
 - [ ] 4.2 (manual) Live sync: accept, reject, hide, show, cancel, Wi-Fi off and on, quit. Look for `bridge:missing` lines naming `Sync2` or `diskSpace`

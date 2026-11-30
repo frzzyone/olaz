@@ -38,6 +38,8 @@ Tests run with Xcode 27 and never contact live services. Each task's test must b
 - [x] 3.12 Captured User-Agent and Accept-Encoding on media requests. Verify: header test, and decoding through the real helper
 - [x] 3.11 Settle the tasks of an ended page. Verify: `SharedWorkerRouterTests`
 
+- [x] 3.13 Findings of the network review: bounded handshakes, deadlines behind the library's locks, no bypass by large uploads or a crash, slow stream starts, route identity, CI and release `lipo` calls. Verify: Go and Swift tests, and the capture unchanged
+
 ## 4. Content and sending
 
 - [x] 4.1 One-pass bounded placeholders. Verify: nested payload stays small
@@ -53,7 +55,7 @@ Tests run with Xcode 27 and never contact live services. Each task's test must b
 ## 5. Integration
 
 - [x] 5.0 Close the gaps between the fix sets: a banner reply answered after logout, a renderer crash whose reload never starts, private text in socket diagnostics. Verify: `FixSetSeamTests`, each seen failing first
-- [ ] 5.1 Review every change independently of its author. Verify: findings resolved or listed
+- [x] 5.1 Review every change independently of its author. Verify: findings resolved or listed
 - [ ] 5.2 Full suite ten times, Go race tests, debug and release builds. Verify: no failures
 - [ ] 5.3 (manual) Two accounts: log out, log in, check for leftovers
 - [ ] 5.4 (manual) Sleep and wake, Wi-Fi switch, large download, large sync

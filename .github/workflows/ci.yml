@@ -28,7 +28,8 @@ jobs:
       - name: Helper
         run: |
           zsh scripts/build-fingerprint-helper.sh
-          lipo FingerprintHelper/build/olaz-fingerprint-helper -verify_arch arm64 x86_64
+          # One at a time: Xcode 27's lipo takes only one architecture here.
+          for arch in arm64 x86_64; do lipo FingerprintHelper/build/olaz-fingerprint-helper -verify_arch $arch; done
       - name: Scripts
         run: |
           for f in scripts/*.sh; do zsh -n "$f"; done

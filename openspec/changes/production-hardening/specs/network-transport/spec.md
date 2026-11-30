@@ -56,6 +56,24 @@ A page request without its own timeout SHALL be limited only by the wait for its
 - **WHEN** nothing arrives for a minute
 - **THEN** the request ends with a timeout
 
+### Requirement: A silent handshake holds up nothing for long
+Connecting and the TLS handshake SHALL be bounded to about 15 seconds each, however long the request itself may take, and every request SHALL be answered by its own deadline.
+
+#### Scenario: Server accepts and stays silent
+- **WHEN** a server accepts a connection and never answers the TLS handshake
+- **THEN** that request fails within the bound, and requests waiting behind it keep their deadlines
+
+### Requirement: A working helper is never bypassed
+Requests SHALL NOT move to another network stack because the helper is busy, or after a single crash.
+
+#### Scenario: Large concurrent uploads
+- **WHEN** several large uploads are made at once
+- **THEN** all of them go through the helper
+
+#### Scenario: First request after a crash
+- **WHEN** the helper has crashed for the first time
+- **THEN** the next request starts it again
+
 ### Requirement: The helper exits with Olaz
 The helper SHALL exit, closing its connections, soon after Olaz ends for any reason.
 
@@ -71,11 +89,15 @@ A page's sockets SHALL end with it, and socket identifiers SHALL NOT collide bet
 - **THEN** the socket connects
 
 ### Requirement: Dead connections are replaced
-After the machine wakes or its network path changes, requests SHALL NOT reuse connections from before.
+After the machine wakes, or the interface, gateway or address it uses changes, requests SHALL NOT reuse connections from before. Changes to other interfaces SHALL NOT disturb transfers.
 
 #### Scenario: Wake from sleep
 - **WHEN** the machine wakes and the old path is dead
 - **THEN** the next request uses a new connection
+
+#### Scenario: Another interface appears
+- **WHEN** a dock, phone or VPN interface appears beside the one in use
+- **THEN** transfers and sockets continue
 
 ### Requirement: A request is not sent twice
 A request that may have reached the server SHALL NOT be repeated unless it is safe to repeat.

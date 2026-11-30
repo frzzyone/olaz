@@ -85,6 +85,8 @@ final class DownloadManager {
                 default: return .net("ERR_CONNECTION_FAILED", 33)
                 }
             }
+            // The helper's connections ended (the network changed, or it was replaced).
+            if case .requestFailed? = error as? FingerprintProxy.Error { return .net("ERR_CONNECTION_FAILED", 33) }
             return .unknown
         }
     }

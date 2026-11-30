@@ -40,3 +40,11 @@ Found by the implementers or while merging, and not fixed by the tasks above:
 - Keyboard and accessibility changes are checked by reading the source only (task 4.9 stays open).
 - The shared settings cache is partly fixed: writes are merged, reads can be stale.
 - Phone sync has its own list of defects and no adapter tests.
+
+## Independent review
+
+Three reviewers who wrote none of this found, among others: migrations claimable by pages that had ended, a deletion that held up every other database, error texts in about ninety log lines, a sync start that lost its result, handshakes that could hold up all requests, uploads that fell back to the other network stack, and a CI step that could not pass under Xcode 27. Each was reproduced and fixed with a test that failed first, except the zCloud refresh and the second-launch message.
+
+Not fixed: a GET or HEAD lost with the helper is still repeated. The licence of `bogdanfinn/fhttp` is missing upstream. Two zoom tests need an unlocked screen with the display on.
+
+To verify with the official runtime: that its protection check is found (otherwise copy, forward and star are refused everywhere), and the hidden-chat key format (otherwise the conversation list stays empty while offline).

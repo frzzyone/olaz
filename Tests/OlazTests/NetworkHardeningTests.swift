@@ -486,6 +486,75 @@ struct NetworkHardeningTests {
         #expect(await eventually { kill(first, 0) != 0 })
     }
 
+    /// A helper whose answer to the probe waits behind other traffic is alive.
+    @Test func busyHelperIsKept() async throws {
+        let helper = try FakeHelper(raw: """
+            #!/usr/bin/perl
+            use strict; use IO::Socket::UNIX; use Socket; use Time::HiRes 'sleep';
+            my $server = IO::Socket::UNIX->new(Type => SOCK_STREAM, Local => $ARGV[1], Listen => 1) or die;
+            (my $log = $ARGV[1]) =~ s{/[^/]+$}{/log}; open(my $l, '>>', $log); $l->autoflush(1); print $l "START $$\\n";
+            my $c = $server->accept; $c->autoflush(1); my $first = <$c>; print $c "OK 1 fake\\n";
+            while (1) { print $c "NOOP x\\n"; sleep(0.05); }
+            """)
+        defer { helper.stop() }
+        helper.proxy.probeInterval = .milliseconds(100)
+        helper.proxy.probeTimeout = 0.3
+        #expect(await helper.proxy.ready(seconds: 3))
+        try await Task.sleep(for: .seconds(2))
+        #expect(helper.logged("START").count == 1 && helper.proxy.isReady)
+    }
+
+    /// Large uploads wait their turn. Refused, they would go out on the other stack, with Apple's fingerprint.
+    @Test func largeUploadsStayOnTheHelper() async throws {
+        let helper = try FakeHelper(#"if ($cmd eq 'REQ') { out("RES $id {\"status\":200}\n") }"#)
+        defer { helper.stop() }
+        let proxy = helper.proxy
+        #expect(await proxy.ready(seconds: 5))
+        let body = Data(count: 20 << 20)
+        try await withThrowingTaskGroup(of: Int.self) { group in
+            for _ in 0..<4 {
+                group.addTask {
+                    var request = FingerprintProxy.Request(url: URL(string: "http://h/")!)
+                    request.method = "POST"
+                    request.body = body
+                    return try await proxy.perform(request).head.status
+                }
+            }
+            for try await status in group { #expect(status == 200) }
+        }
+        #expect(helper.logged("REQ").count == 4)
+    }
+
+    /// The request after a crash starts a new helper instead of going out on the other stack.
+    @Test func requestAfterACrashUsesANewHelper() async throws {
+        let helper = try FakeHelper(#"if ($cmd eq 'REQ' && $rest =~ /crash/) { exit 1 } elsif ($cmd eq 'REQ') { out("RES $id {\"status\":207}\n") }"#)
+        defer { helper.stop() }
+        let server = try await CountingServer()
+        let network = NetworkProxy(userAgent: "t")
+        network.fingerprint = helper.proxy
+        _ = await network.performHTTP(["method": "POST", "url": "http://127.0.0.1:1/crash"])
+        #expect(await eventually { !helper.proxy.isReady })
+        let reply = await network.performHTTP(["method": "POST", "url": "http://127.0.0.1:\(server.port)/"])
+        #expect(reply["status"] as? Int == 207)
+        #expect(server.requests.isEmpty)
+        #expect(helper.logged("START").count == 2)
+    }
+
+    /// What identifies the route in use. Interfaces that only exist beside it say nothing about its connections.
+    @Test func routeIdentity() {
+        let wifi = FingerprintProxy.routeIdentity(interfaces: ["en0"], gateways: ["10.0.0.1"], addresses: ["en0": ["10.0.0.5"]])
+        #expect(wifi == FingerprintProxy.routeIdentity(interfaces: ["en0", "en7", "utun3"], gateways: ["10.0.0.1"], addresses: ["en0": ["10.0.0.5"], "en7": ["10.9.0.2"]]))
+        #expect(wifi != FingerprintProxy.routeIdentity(interfaces: ["en7", "en0"], gateways: ["10.0.0.1"], addresses: ["en0": ["10.0.0.5"]]))
+        #expect(wifi != FingerprintProxy.routeIdentity(interfaces: ["en0"], gateways: ["10.1.0.1"], addresses: ["en0": ["10.0.0.5"]]))
+        #expect(wifi != FingerprintProxy.routeIdentity(interfaces: ["en0"], gateways: ["10.0.0.1"], addresses: ["en0": ["10.0.0.9"]]))
+        #expect(FingerprintProxy.localAddresses()["lo0"]?.contains("127.0.0.1") == true)
+    }
+
+    @Test func networkChangeIsANetworkErrorToTheOfficialClient() {
+        let failure = DownloadManager.Failure.from(FingerprintProxy.Error.requestFailed("network changed", status: 0))
+        #expect(failure == .net("ERR_CONNECTION_FAILED", 33))
+    }
+
     /// Busy or idle, a helper that answers is left alone.
     @Test func answeringHelperIsKept() async throws {
         let helper = try FakeHelper(#"if ($cmd eq 'REQ') { out("RES $id {\"status\":200}\n") }"#)

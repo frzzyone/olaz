@@ -293,6 +293,129 @@ func TestRequestWithoutTimeoutIsBoundedByIdleTime(t *testing.T) {
 	}
 }
 
+// serveSilence accepts connections and never sends a byte.
+func serveSilence(t *testing.T) string {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			t.Cleanup(func() { conn.Close() })
+		}
+	}()
+	return listener.Addr().String()
+}
+
+func withHandshakeTimeout(d time.Duration) func() {
+	old := handshakeTimeout.Swap(int64(d))
+	return func() { handshakeTimeout.Store(old) }
+}
+
+func TestStalledHandshakeIsBounded(t *testing.T) {
+	defer withHandshakeTimeout(500 * time.Millisecond)()
+	c := newClient(t)
+	// A large upload is given long to start; the handshake is not.
+	c.request("a", httpRequestSpec{Method: "POST", URL: "https://" + serveSilence(t) + "/", FirstByteMs: 600_000, IdleMs: 60_000})
+	if f := c.expect(4*time.Second, "a", "RES", "ERR"); f.command != "ERR" || !strings.Contains(f.rest, "timeout") {
+		t.Fatalf("%s %s", f.command, f.rest)
+	}
+}
+
+// The library dials one host at a time and its waiters ignore their deadlines: ours are kept all the same.
+func TestDeadlineHoldsBehindAnotherHandshake(t *testing.T) {
+	defer withHandshakeTimeout(5 * time.Second)()
+	c := newClient(t)
+	c.request("a", httpRequestSpec{URL: "https://" + serveSilence(t) + "/", TimeoutMs: 20_000})
+	time.Sleep(200 * time.Millisecond)
+	start := time.Now()
+	c.request("b", httpRequestSpec{URL: "https://" + serveSilence(t) + "/", TimeoutMs: 400})
+	if f := c.expect(3*time.Second, "b", "RES", "ERR"); f.command != "ERR" || !strings.Contains(f.rest, "timeout") {
+		t.Fatalf("%s %s", f.command, f.rest)
+	}
+	c.request("s", httpRequestSpec{URL: "https://" + serveSilence(t) + "/", Stream: true, FirstByteMs: 400, IdleMs: 400})
+	if f := c.expect(3*time.Second, "s", "END", "ERR"); f.command != "ERR" || !strings.Contains(f.rest, "timeout") {
+		t.Fatalf("%s %s", f.command, f.rest)
+	}
+	if waited := time.Since(start); waited > 3*time.Second {
+		t.Fatalf("waited %v", waited)
+	}
+}
+
+// Only the handshake is bounded: a plain or an established connection may be silent for longer.
+func TestHandshakeTimeoutEndsWithTheHandshake(t *testing.T) {
+	defer withHandshakeTimeout(300 * time.Millisecond)()
+	address := serve(t, func(conn net.Conn, _ string) {
+		time.Sleep(900 * time.Millisecond)
+		io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nx")
+	})
+	c := newClient(t)
+	c.request("a", httpRequestSpec{URL: "http://" + address + "/", TimeoutMs: 5000})
+	if f := c.expect(4*time.Second, "a", "RES", "ERR"); f.command != "RES" {
+		t.Fatalf("a slow plain answer was cut: %s", f.rest)
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	accepted := make(chan net.Conn, 1)
+	go func() { conn, _ := listener.Accept(); accepted <- conn }()
+	conn, err := dialBounded(t.Context(), "tcp", listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	server := <-accepted
+	defer server.Close()
+	conn.Write([]byte{0x16, 3, 1}) // ClientHello
+	conn.Write([]byte{0x14, 3, 3}) // our second flight: the server's has been read
+	go func() { time.Sleep(800 * time.Millisecond); server.Write([]byte("x")) }()
+	if _, err := conn.Read(make([]byte, 1)); err != nil {
+		t.Fatalf("an established connection was cut: %v", err)
+	}
+}
+
+// Without a first-byte limit the wait for the headers has its own, and the headers restart the idle window.
+func TestSlowStreamStart(t *testing.T) {
+	for name, delays := range map[string][2]time.Duration{"slow headers": {1100, 100}, "slow body": {400, 500}} {
+		t.Run(name, func(t *testing.T) {
+			address := serve(t, func(conn net.Conn, _ string) {
+				time.Sleep(delays[0] * time.Millisecond)
+				io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n")
+				time.Sleep(delays[1] * time.Millisecond)
+				io.WriteString(conn, "x")
+			})
+			c := newClient(t)
+			c.request("a", httpRequestSpec{URL: "http://" + address + "/", Stream: true, IdleMs: 700})
+			if f := c.expect(6*time.Second, "a", "END", "ERR"); f.command != "END" {
+				t.Fatalf("cut: %s", f.rest)
+			}
+		})
+	}
+	// Headers and then nothing: the idle window applies, not the longer one for the start.
+	c0 := newClient(t)
+	c0.request("h", httpRequestSpec{URL: "http://" + serve(t, func(conn net.Conn, _ string) {
+		io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n")
+		waitClosed(conn)
+	}) + "/", Stream: true, IdleMs: 500})
+	if f := c0.expect(3*time.Second, "h", "END", "ERR"); f.command != "ERR" || !strings.Contains(f.rest, "timeout") {
+		t.Fatalf("%s %s", f.command, f.rest)
+	}
+	old := streamStartTimeout.Swap(int64(500 * time.Millisecond))
+	defer streamStartTimeout.Store(old)
+	c := newClient(t)
+	c.request("b", httpRequestSpec{URL: "http://" + serve(t, func(conn net.Conn, _ string) { waitClosed(conn) }) + "/", Stream: true, IdleMs: 30000})
+	if f := c.expect(4*time.Second, "b", "END", "ERR"); f.command != "ERR" || !strings.Contains(f.rest, "timeout") {
+		t.Fatalf("%s %s", f.command, f.rest)
+	}
+}
+
 // ---- WebSockets ----
 
 func TestStalledPeerBlocksNothingElse(t *testing.T) {
@@ -477,9 +600,8 @@ func TestHelperExitsWithItsParent(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer syscall.Kill(pid, syscall.SIGKILL)
-			var conn net.Conn
 			for range 100 {
-				if conn, err = net.Dial("unix", socket); err == nil {
+				if _, err = os.Stat(socket); err == nil {
 					break
 				}
 				time.Sleep(50 * time.Millisecond)
@@ -487,10 +609,12 @@ func TestHelperExitsWithItsParent(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if connect {
-				defer conn.Close() // kept open by us, so only the parent's death can end it
-			} else {
-				conn.Close()
+			if connect { // and keep it open, so only the parent's death can end it
+				conn, err := net.Dial("unix", socket)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer conn.Close()
 			}
 			parent.Process.Kill()
 			parent.Wait()

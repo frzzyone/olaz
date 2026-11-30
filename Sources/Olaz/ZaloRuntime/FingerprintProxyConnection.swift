@@ -434,7 +434,8 @@ extension FingerprintProxy {
         /// refused request is never sent.
         private func begin<T>(_ continuation: CheckedContinuation<T, Swift.Error>, _ line: String, register: () -> Void) {
             stateLock.lock()
-            let refusal: Swift.Error? = Task.isCancelled ? CancellationError() : enqueue(line)
+            // Not bounded: refusing a request sends it out on the other stack, and its body is in memory already.
+            let refusal: Swift.Error? = Task.isCancelled ? CancellationError() : enqueue(line, bounded: false)
             if refusal == nil { register() }
             stateLock.unlock()
             if let refusal { continuation.resume(throwing: refusal) }

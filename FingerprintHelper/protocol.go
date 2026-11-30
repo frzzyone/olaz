@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	http "github.com/bogdanfinn/fhttp"
@@ -77,6 +78,7 @@ func httpClients() (follow, noFollow tls_client.HttpClient, err error) {
 	clientsOnce.Do(func() {
 		options := []tls_client.HttpClientOption{
 			tls_client.WithTimeoutSeconds(0),
+			tls_client.WithDialContext(dialBounded),
 			tls_client.WithClientProfile(profiles.Chrome_108),
 			tls_client.WithCookieJar(nil), // Olaz passes cookies explicitly and harvests Set-Cookie itself
 		}
@@ -87,6 +89,70 @@ func httpClients() (follow, noFollow tls_client.HttpClient, err error) {
 		}
 	})
 	return httpFollow, httpNoFollow, clientsErr
+}
+
+// Nanoseconds; changed by tests while connections from earlier ones still end.
+var handshakeTimeout, streamStartTimeout atomic.Int64
+
+func init() {
+	handshakeTimeout.Store(int64(15 * time.Second))
+	streamStartTimeout.Store(int64(60 * time.Second))
+}
+
+// dialBounded bounds connecting and the TLS handshake. The library holds a lock over the first dial to a host, so a
+// server that accepts and stays silent would hold up every other request for as long as this one may take.
+func dialBounded(ctx context.Context, network, address string) (net.Conn, error) {
+	conn, err := (&net.Dialer{Timeout: time.Duration(handshakeTimeout.Load())}).DialContext(ctx, network, address)
+	if err != nil {
+		return nil, err
+	}
+	return &handshakeConn{Conn: conn}, nil
+}
+
+// handshakeConn has a deadline from the ClientHello to our second flight, which answers the server's. Writes are
+// sequential until then: the handshake is the connection's only user.
+type handshakeConn struct {
+	net.Conn
+	writes int
+}
+
+func (c *handshakeConn) Write(data []byte) (int, error) {
+	if c.writes < 2 {
+		c.writes++
+		switch {
+		case c.writes == 1 && len(data) > 0 && data[0] == 0x16: // a TLS handshake record
+			_ = c.SetDeadline(time.Now().Add(time.Duration(handshakeTimeout.Load())))
+		case c.writes == 1: // plain HTTP
+			c.writes = 2
+		default:
+			_ = c.SetDeadline(time.Time{})
+		}
+	}
+	return c.Conn.Write(data)
+}
+
+// do keeps the request's deadline even where the library does not (it waits for its locks without looking at the context).
+func do(ctx context.Context, client tls_client.HttpClient, request *http.Request) (*http.Response, error) {
+	type result struct {
+		response *http.Response
+		err      error
+	}
+	done := make(chan result, 1)
+	go func() {
+		response, err := client.Do(request)
+		done <- result{response, err}
+	}()
+	select {
+	case r := <-done:
+		return r.response, r.err
+	case <-ctx.Done():
+		go func() {
+			if r := <-done; r.response != nil {
+				r.response.Body.Close()
+			}
+		}()
+		return nil, ctx.Err()
+	}
 }
 
 // defaultRequestTimeout bounds a non-streaming request that names neither a timeout nor a first-byte limit (a variable for tests).
@@ -326,7 +392,7 @@ func performRequest(ctx context.Context, c *conn, id string, spec httpRequestSpe
 			file.Close()
 		}
 	}
-	response, err := client.Do(request)
+	response, err := do(ctx, client, request)
 	if err != nil {
 		_ = c.writeJSONLine("ERR "+id+" ", httpResponseSpec{Error: "request: " + failure(err)})
 		return
@@ -371,7 +437,11 @@ func performStream(ctx context.Context, c *conn, id string, spec httpRequestSpec
 		idle = 30 * time.Second
 	}
 	// Started before the request: the wait for the response headers counts as well.
-	watchdog := newStallWatchdog(requestCancel, idle, time.Duration(spec.FirstByteMs)*time.Millisecond)
+	firstByte := time.Duration(spec.FirstByteMs) * time.Millisecond
+	if firstByte <= 0 {
+		firstByte = time.Duration(streamStartTimeout.Load())
+	}
+	watchdog := newStallWatchdog(requestCancel, idle, firstByte)
 	defer watchdog.stop()
 	failure := func(err error) string {
 		if watchdog.fired() {
@@ -400,7 +470,7 @@ func performStream(ctx context.Context, c *conn, id string, spec httpRequestSpec
 			file.Close()
 		}
 	}
-	response, err := client.Do(request)
+	response, err := do(ctx, client, request)
 	if err != nil {
 		_ = c.writeJSONLine("ERR "+id+" ", httpResponseSpec{Error: "request: " + failure(err)})
 		return
@@ -426,6 +496,9 @@ func performStream(ctx context.Context, c *conn, id string, spec httpRequestSpec
 		URL:        response.Request.URL.String(),
 	})
 
+	if spec.FirstByteMs <= 0 { // the limit was for the headers; from here on only silence counts
+		watchdog.activity()
+	}
 	var total int64
 	buffer := make([]byte, 64<<10)
 	for {

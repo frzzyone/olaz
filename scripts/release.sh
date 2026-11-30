@@ -17,7 +17,8 @@ DIST="dist"
 ZIP="$DIST/Olaz-$VERSION.zip"
 DMG="$DIST/Olaz-$VERSION.dmg"
 
-if [[ -n "$(git status --porcelain)" ]]; then
+changes="$(git status --porcelain)" || { echo "error: not a git checkout" >&2; exit 2; }
+if [[ -n "$changes" ]]; then
     echo "error: the working tree has changes; a release must match a commit" >&2
     exit 2
 fi
@@ -31,7 +32,9 @@ fi
 echo "==> Building and signing $APP ($VERSION)"
 OLAZ_SIGN_IDENTITY="$IDENTITY" OLAZ_VERSION="$VERSION" ./scripts/make-app.sh release
 codesign --verify --deep --strict --verbose=2 "$APP"
-lipo "$APP/Contents/MacOS/olaz-fingerprint-helper" -verify_arch arm64 x86_64 || { echo "error: fingerprint helper missing or incomplete" >&2; exit 1; }
+for arch in arm64 x86_64; do # one at a time: Xcode 27's lipo takes only one here
+    lipo "$APP/Contents/MacOS/olaz-fingerprint-helper" -verify_arch $arch || { echo "error: fingerprint helper missing or incomplete" >&2; exit 1; }
+done
 for file in LICENSE THIRD_PARTY_NOTICES.txt; do
     [[ -s "$APP/Contents/Resources/$file" ]] || { echo "error: $file missing from the app" >&2; exit 1; }
 done
