@@ -115,9 +115,12 @@ final class FingerprintProxy {
             state = .starting(task)
             let connection = await task.value
             if case .starting = state {
-                state = connection != nil
-                    ? .ready(connection!)
-                    : .failed("start failed", retryAt: Date().addingTimeInterval(retryDelay()))
+                if let connection, !connection.isClosed { // it may have died since; that report was ignored
+                    state = .ready(connection)
+                } else {
+                    restartAttempts += 1
+                    state = .failed("start failed", retryAt: Date().addingTimeInterval(retryDelay()))
+                }
             }
             return connection
         }
@@ -150,8 +153,13 @@ final class FingerprintProxy {
         process.standardError = stderrPipe
         let stderrTail = OSAllocatedUnfairLock(initialState: [String]())
         stderrPipe.fileHandleForReading.readabilityHandler = { handle in
-            let text = String(data: handle.availableData, encoding: .utf8) ?? ""
-            guard !text.isEmpty else { return }
+            let data = handle.availableData
+            guard !data.isEmpty else { // the helper ended
+                handle.readabilityHandler = nil
+                try? handle.close()
+                return
+            }
+            let text = String(data: data, encoding: .utf8) ?? ""
             stderrTail.withLock { tail in
                 tail.append(contentsOf: text.split(separator: "\n").map(String.init).suffix(3))
                 if tail.count > 6 { tail.removeFirst(tail.count - 6) }
@@ -165,7 +173,7 @@ final class FingerprintProxy {
         }
         self.process = process
 
-        for _ in 0..<50 where !FileManager.default.fileExists(atPath: socketPath) {
+        for _ in 0..<50 where process.isRunning && !FileManager.default.fileExists(atPath: socketPath) {
             try? await Task.sleep(for: .milliseconds(100))
         }
         guard FileManager.default.fileExists(atPath: socketPath), process.isRunning else {
@@ -333,16 +341,24 @@ final class FingerprintProxy {
 
     // MARK: Timeout helper
 
+    /// Not a task group, which would wait for `body` even when it ignores cancellation (a helper that never answers).
     private func withTimeout<T: Sendable>(seconds: Double, _ body: @escaping @Sendable () async throws -> T) async throws -> T {
-        try await withThrowingTaskGroup(of: T.self) { group in
-            group.addTask { try await body() }
-            group.addTask {
-                try await Task.sleep(for: .seconds(seconds))
-                throw Error.unavailable("timeout")
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<T, Swift.Error>) in
+            let waiting = OSAllocatedUnfairLock<CheckedContinuation<T, Swift.Error>?>(initialState: continuation)
+            let finish: @Sendable (Result<T, Swift.Error>) -> Void = { result in
+                waiting.withLock { waiting in
+                    defer { waiting = nil }
+                    return waiting
+                }?.resume(with: result)
             }
-            guard let result = try await group.next() else { throw Error.unavailable("no result") }
-            group.cancelAll()
-            return result
+            let timer = Task {
+                try await Task.sleep(for: .seconds(seconds))
+                finish(.failure(Error.unavailable("timeout")))
+            }
+            Task {
+                do { finish(.success(try await body())) } catch { finish(.failure(error)) }
+                timer.cancel()
+            }
         }
     }
 }

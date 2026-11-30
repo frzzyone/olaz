@@ -206,4 +206,45 @@ struct NetworkHardeningTests {
         #expect(helper.logged("WSSEND") == expected)
         #expect(helper.log.last?.hasPrefix("WSCLOSE") == true)
     }
+
+    // MARK: 3.4 Start
+
+    @Test func muteHelperIsAbandoned() async throws {
+        let helper = try FakeHelper(raw: """
+            #!/usr/bin/perl
+            use IO::Socket::UNIX; use Socket;
+            my $s = IO::Socket::UNIX->new(Type => SOCK_STREAM, Local => $ARGV[1], Listen => 1); my $c = $s->accept; sleep 12;
+            """)
+        defer { helper.stop() }
+        let start = ContinuousClock.now
+        #expect(await helper.proxy.ready(seconds: 1) == false)
+        #expect(ContinuousClock.now - start < .seconds(3))
+        // The attempt itself ends too, and is not repeated for every request.
+        try await Task.sleep(for: .seconds(5.5))
+        let again = ContinuousClock.now
+        #expect(await helper.proxy.ready(seconds: 1) == false)
+        #expect(ContinuousClock.now - again < .milliseconds(500))
+    }
+
+    @Test func crashingHelperFailsAtOnce() async throws {
+        let helper = try FakeHelper(raw: "#!/bin/sh\nexit 1\n")
+        defer { helper.stop() }
+        let start = ContinuousClock.now
+        #expect(await helper.proxy.ready(seconds: 10) == false)
+        #expect(ContinuousClock.now - start < .seconds(3))
+    }
+
+    /// A helper that closes the connection but is still running: asking a running process for its status raises.
+    @Test func lostConnectionToARunningHelper() async throws {
+        let helper = try FakeHelper("if ($cmd eq 'REQ') { close($c); sleep(20); exit 0 }")
+        defer { helper.stop() }
+        await #expect(throws: FingerprintProxy.Error.self) {
+            try await helper.proxy.perform(.init(url: URL(string: "http://127.0.0.1:1/")!))
+        }
+        let pid = try #require(helper.logged("START").first.flatMap { pid_t($0.dropFirst(6)) })
+        #expect(await eventually { kill(pid, 0) != 0 }, "the old helper was left running")
+        #expect(await eventually(10) { !helper.proxy.isReady })
+        try await Task.sleep(for: .seconds(2.5))
+        #expect(await helper.proxy.ready(seconds: 5))
+    }
 }

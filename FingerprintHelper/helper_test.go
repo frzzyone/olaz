@@ -10,9 +10,13 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -405,5 +409,92 @@ func TestWebSocketHelloIsUnchanged(t *testing.T) {
 	// An IP address sends no server_name.
 	if got, want := fmt.Sprint(types), "[0 23 65281 10 11 35 16 5 13 18 51 45 43 27 17513 0 21]"; got != want {
 		t.Errorf("extensions %s, want %s", got, want)
+	}
+}
+
+// ---- Lifetime ----
+
+func buildHelper(t *testing.T, directory string) string {
+	helper := filepath.Join(directory, "helper")
+	if output, err := exec.Command("go", "build", "-o", helper, ".").CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, output)
+	}
+	return helper
+}
+
+func TestHelperExitsWithItsParent(t *testing.T) {
+	directory, err := os.MkdirTemp("", "fp") // t.TempDir() is too long for a socket path
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(directory)
+	helper := buildHelper(t, directory)
+	for name, connect := range map[string]bool{"before connecting": false, "while connected": true} {
+		t.Run(name, func(t *testing.T) {
+			socket := filepath.Join(directory, "s"+strconv.FormatBool(connect))
+			parent := exec.Command("/bin/sh", "-c", `"$0" -socket "$1" 2>/dev/null >&2 & echo $!; wait`, helper, socket)
+			output, _ := parent.StdoutPipe()
+			if err := parent.Start(); err != nil {
+				t.Fatal(err)
+			}
+			line, _ := bufio.NewReader(output).ReadString('\n')
+			pid, err := strconv.Atoi(strings.TrimSpace(line))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer syscall.Kill(pid, syscall.SIGKILL)
+			var conn net.Conn
+			for range 100 {
+				if conn, err = net.Dial("unix", socket); err == nil {
+					break
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if connect {
+				defer conn.Close() // kept open by us, so only the parent's death can end it
+			} else {
+				conn.Close()
+			}
+			parent.Process.Kill()
+			parent.Wait()
+			for range 100 {
+				if syscall.Kill(pid, 0) != nil {
+					return
+				}
+				time.Sleep(100 * time.Millisecond)
+			}
+			t.Fatal("the helper outlived its parent by ten seconds")
+		})
+	}
+}
+
+func TestHelperExitsWhenOlazDisconnects(t *testing.T) {
+	directory, err := os.MkdirTemp("", "fp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(directory)
+	helper, socket := buildHelper(t, directory), filepath.Join(directory, "s")
+	process := exec.Command(helper, "-socket", socket)
+	if err := process.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- process.Wait() }()
+	defer process.Process.Kill()
+	for range 100 {
+		if conn, err := net.Dial("unix", socket); err == nil {
+			conn.Close()
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the helper stayed without its only client")
 	}
 }
