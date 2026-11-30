@@ -30,7 +30,7 @@ enum PinnedHTTPSClient {
                     maxBody: Int = HTTPResponseParser.defaultMaxBody,
                     clientHeaders: [String: String] = [:]) async throws -> Response {
         guard url.scheme == "https", let host = url.host, !host.isEmpty else { throw ClientError.badURL }
-        let port = UInt16(url.port ?? 443)
+        guard let port = UInt16(exactly: url.port ?? 443), port != 0 else { throw ClientError.badURL }
         var lastError: Error = ClientError.badURL
         for address in addresses.shuffled().prefix(4) {
             try Task.checkCancellation()
@@ -68,7 +68,7 @@ enum PinnedHTTPSClient {
                          clientHeaders: [String: String] = [:],
                          progress: (@Sendable (Int, Int?) -> Void)? = nil) async throws -> Response {
         guard url.scheme == "https", let host = url.host, !host.isEmpty else { throw ClientError.badURL }
-        let port = UInt16(url.port ?? 443)
+        guard let port = UInt16(exactly: url.port ?? 443), port != 0 else { throw ClientError.badURL }
         var lastError: Error = ClientError.badURL
         do {
             for address in addresses.shuffled().prefix(4) {

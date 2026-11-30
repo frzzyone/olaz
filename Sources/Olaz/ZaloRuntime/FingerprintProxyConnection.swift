@@ -24,12 +24,20 @@ extension FingerprintProxy {
         }
 
         private let fd: Int32
-        private let writeLock = NSLock()
+        /// Writes block while the helper does not read, so they never happen on a caller's thread. Serial: frames
+        /// keep the order they were sent in.
+        private let writeQueue = DispatchQueue(label: "olaz.fp-writer")
+        /// Guards everything below that more than one thread touches.
         private let stateLock = NSLock()
         private var closed = false
+        private var queuedBytes = 0
+        /// Unwritten bytes allowed before sends are refused (a single larger request still goes out on its own).
+        static let maxQueuedBytes = 64 << 20
 
         /// Bytes read but not yet parsed.
         private var buffer = Data()
+        /// How much of `buffer` holds no newline: a long line arrives in thousands of reads.
+        private var scanned = 0
         /// A binary payload in progress: its owning frame id and remaining byte count.
         private var expectedBinary: (id: String, remaining: Int)?
         private var wsMessageKind: [String: String] = [:]
@@ -77,21 +85,18 @@ extension FingerprintProxy {
                 var chunk = [UInt8](repeating: 0, count: 64 << 10)
                 while true {
                     let received = read(self.fd, &chunk, chunk.count)
-                    if received <= 0 {
-                        self.shutdownFromReader()
-                        return
-                    }
+                    if received < 0, errno == EINTR { continue }
+                    if received <= 0 { break }
                     self.feed(Data(chunk[0..<received]))
-                    if self.isClosed { return }
+                    if self.isClosed { break }
                 }
+                self.close()
+                self.deliver(.closed)
+                // After the last write: nobody else may meet this number once the system reuses it.
+                self.writeQueue.async { Darwin.close(self.fd) }
             }
             thread.name = "olaz.fp-reader"
             thread.start()
-        }
-
-        private func shutdownFromReader() {
-            deliver(.closed)
-            failAllPending(FingerprintProxy.Error.connectionLost("socket closed"))
         }
 
         private func feed(_ data: Data) {
@@ -108,12 +113,15 @@ extension FingerprintProxy {
                     deliverBinary(expected.id, piece, complete: complete)
                     continue
                 }
-                guard let newline = buffer.firstIndex(of: 0x0A) else { return }
+                guard let newline = buffer[(buffer.startIndex + scanned)...].firstIndex(of: 0x0A) else {
+                    scanned = buffer.count
+                    return
+                }
+                scanned = 0
                 let line = String(decoding: buffer[buffer.startIndex..<newline], as: UTF8.self)
                 buffer.removeSubrange(buffer.startIndex...newline)
                 guard handleLine(line) else {
                     close()
-                    shutdownFromReader()
                     return
                 }
             }
@@ -216,8 +224,11 @@ extension FingerprintProxy {
         /// the frame end, finishes a stream); websocket messages are reassembled and delivered
         /// whole.
         private func deliverBinary(_ id: String, _ piece: Data, complete: Bool) {
-            if activeStreams[id] != nil {
-                activeStreams[id]?.yield(.chunk(piece))
+            stateLock.lock()
+            let stream = activeStreams[id]
+            stateLock.unlock()
+            if let stream {
+                stream.yield(.chunk(piece))
             } else if wsMessageKind[id] != nil {
                 var message = wsPartial[id] ?? Data()
                 message.append(piece)
@@ -243,14 +254,7 @@ extension FingerprintProxy {
 
         func expectHello() async throws -> String {
             try await withCheckedThrowingContinuation { continuation in
-                stateLock.lock()
-                helloContinuation = continuation
-                stateLock.unlock()
-                do {
-                    try send("HELLO\n")
-                } catch {
-                    resumeHello(with: error)
-                }
+                begin(continuation, "HELLO\n") { helloContinuation = continuation }
             }
         }
 
@@ -263,27 +267,12 @@ extension FingerprintProxy {
             continuation?.resume(returning: profile)
         }
 
-        private func resumeHello(with error: Swift.Error) {
-            stateLock.lock()
-            let continuation = helloContinuation
-            helloContinuation = nil
-            stateLock.unlock()
-            continuation?.resume(throwing: error)
-        }
-
         // MARK: Requests
 
         func perform(_ request: Request, id: String) async throws -> Response {
             let encoded = Self.encode(Self.wire(request))
             return try await withCheckedThrowingContinuation { continuation in
-                stateLock.lock()
-                pendingResponses[id] = continuation
-                stateLock.unlock()
-                do {
-                    try send("REQ \(id) \(encoded)\n")
-                } catch {
-                    takePending(&pendingResponses, id: id)?.resume(throwing: error)
-                }
+                begin(continuation, "REQ \(id) \(encoded)\n") { pendingResponses[id] = continuation }
             }
         }
 
@@ -314,14 +303,7 @@ extension FingerprintProxy {
             let encoded = Self.encode(Self.wire(request))
             return try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { continuation in
-                    stateLock.lock()
-                    pendingStreamHeads[id] = continuation
-                    stateLock.unlock()
-                    do {
-                        try send("REQ \(id) \(encoded)\n")
-                    } catch {
-                        takePending(&pendingStreamHeads, id: id)?.resume(throwing: error)
-                    }
+                    begin(continuation, "REQ \(id) \(encoded)\n") { pendingStreamHeads[id] = continuation }
                 }
             } onCancel: {
                 self.cancel(id)
@@ -331,6 +313,10 @@ extension FingerprintProxy {
         private func startStreamBody(_ id: String, _ head: ResponseHead) {
             guard let pendingHead = takePending(&pendingStreamHeads, id: id) else { return }
             let (stream, bodyContinuation) = AsyncThrowingStream<StreamEvent, Swift.Error>.makeStream()
+            // A consumer that is cancelled or drops the body ends the transfer upstream too.
+            bodyContinuation.onTermination = { [weak self] reason in
+                if case .cancelled = reason { self?.cancel(id) }
+            }
             stateLock.lock()
             activeStreams[id] = bodyContinuation
             stateLock.unlock()
@@ -360,14 +346,7 @@ extension FingerprintProxy {
             ])).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
             return try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { continuation in
-                    stateLock.lock()
-                    pendingOpens[session] = continuation
-                    stateLock.unlock()
-                    do {
-                        try send("WSOPEN \(session) \(wire)\n")
-                    } catch {
-                        takePending(&pendingOpens, id: session)?.resume(throwing: error)
-                    }
+                    begin(continuation, "WSOPEN \(session) \(wire)\n") { pendingOpens[session] = continuation }
                 }
             } onCancel: {
                 self.cancel(session)
@@ -383,11 +362,17 @@ extension FingerprintProxy {
         }
 
         func webSocketSend(session: String, kind: String, payload: Data) {
-            _ = try? send("WSSEND \(session) \(kind) \(payload.count)\n", payload)
+            stateLock.lock()
+            let refusal = enqueue("WSSEND \(session) \(kind) \(payload.count)\n", payload)
+            stateLock.unlock()
+            guard let refusal else { return }
+            // A frame that cannot be sent ends its socket: the ones after it must not arrive without it.
+            webSocketClose(session: session, code: 1001)
+            deliver(.wsEvent(session: session, event: .error("\(refusal)")))
         }
 
         func webSocketClose(session: String, code: Int) {
-            _ = try? send("WSCLOSE \(session) \(code)\n")
+            control("WSCLOSE \(session) \(code)\n")
         }
 
         // MARK: Control
@@ -403,12 +388,9 @@ extension FingerprintProxy {
             pendingHead?.resume(throwing: CancellationError())
             pendingOpen?.resume(throwing: CancellationError())
             stream?.finish(throwing: CancellationError())
-            _ = try? send("CANCEL \(id)\n")
-        }
-
-        func shutdown() {
-            _ = try? send("SHUTDOWN\n")
-            close()
+            if pendingResponse != nil || pendingHead != nil || pendingOpen != nil || stream != nil {
+                control("CANCEL \(id)\n")
+            }
         }
 
         var isClosed: Bool {
@@ -416,16 +398,12 @@ extension FingerprintProxy {
             return closed
         }
 
-        func close() {
+        /// Ends the connection (the helper exits with it) and fails everything that waits for it. Wakes the reader,
+        /// which closes the descriptor.
+        func close(failing error: Error = .connectionLost("socket closed")) {
             stateLock.lock()
-            let alreadyClosed = closed
+            if !closed { Darwin.shutdown(fd, SHUT_RDWR) }
             closed = true
-            stateLock.unlock()
-            if !alreadyClosed { Darwin.close(fd) }
-        }
-
-        func failAllPending(_ error: Error) {
-            stateLock.lock()
             let responses = pendingResponses
             let heads = pendingStreamHeads
             let opens = pendingOpens
@@ -446,20 +424,46 @@ extension FingerprintProxy {
 
         // MARK: Writing
 
-        private func send(_ line: String) throws {
-            try send(line, Data())
+        /// Registers a caller and queues its line as one step: `cancel` finds both or neither, and a cancelled or
+        /// refused request is never sent.
+        private func begin<T>(_ continuation: CheckedContinuation<T, Swift.Error>, _ line: String, register: () -> Void) {
+            stateLock.lock()
+            let refusal: Swift.Error? = Task.isCancelled ? CancellationError() : enqueue(line)
+            if refusal == nil { register() }
+            stateLock.unlock()
+            if let refusal { continuation.resume(throwing: refusal) }
         }
 
-        private func send(_ line: String, _ payload: Data) throws {
-            writeLock.lock()
-            defer { writeLock.unlock() }
+        private func control(_ line: String) {
+            stateLock.lock()
+            _ = enqueue(line, bounded: false)
+            stateLock.unlock()
+        }
+
+        /// Call with `stateLock` held. What it refuses was not sent, so the caller may use another stack.
+        private func enqueue(_ line: String, _ payload: Data = Data(), bounded: Bool = true) -> Error? {
             var data = Data(line.utf8)
             data.append(payload)
-            try data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+            if closed { return .unavailable("connection closed") }
+            if bounded, queuedBytes > 0, queuedBytes + data.count > Self.maxQueuedBytes { return .unavailable("send queue full") }
+            queuedBytes += data.count
+            writeQueue.async { [data] in
+                self.write(data)
+                self.stateLock.lock()
+                self.queuedBytes -= data.count
+                self.stateLock.unlock()
+            }
+            return nil
+        }
+
+        private func write(_ data: Data) {
+            guard !isClosed else { return }
+            data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
                 var sent = 0
                 while sent < raw.count {
-                    let written = write(fd, raw.baseAddress!.advanced(by: sent), raw.count - sent)
-                    if written <= 0 { throw FingerprintProxy.Error.connectionLost("write failed") }
+                    let written = Darwin.write(fd, raw.baseAddress!.advanced(by: sent), raw.count - sent)
+                    if written < 0, errno == EINTR { continue }
+                    if written <= 0 { return close() }
                     sent += written
                 }
             }

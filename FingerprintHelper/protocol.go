@@ -66,6 +66,7 @@ type httpResponseSpec struct {
 
 // Two pooled clients: redirects followed (normal traffic) and not (Swift re-issues those so
 // per-hop headers stay under its control, exactly like the URLSession path).
+// Neither has an overall timeout: it would also cut long downloads. Requests carry their own.
 var (
 	httpFollow, httpNoFollow tls_client.HttpClient
 	clientsOnce              sync.Once
@@ -75,7 +76,7 @@ var (
 func httpClients() (follow, noFollow tls_client.HttpClient, err error) {
 	clientsOnce.Do(func() {
 		options := []tls_client.HttpClientOption{
-			tls_client.WithTimeoutSeconds(600),
+			tls_client.WithTimeoutSeconds(0),
 			tls_client.WithClientProfile(profiles.Chrome_108),
 			tls_client.WithCookieJar(nil), // Olaz passes cookies explicitly and harvests Set-Cookie itself
 		}
@@ -88,39 +89,42 @@ func httpClients() (follow, noFollow tls_client.HttpClient, err error) {
 	return httpFollow, httpNoFollow, clientsErr
 }
 
-// Cancellation for in-flight requests and websocket sessions, by id.
-var (
-	cancelsMu sync.Mutex
-	cancels   = map[string]context.CancelFunc{}
-)
+// defaultRequestTimeout bounds a non-streaming request that names no timeout (a variable for tests).
+var defaultRequestTimeout = 600 * time.Second
 
-func registerCancel(id string) context.Context {
-	cancelsMu.Lock()
-	defer cancelsMu.Unlock()
-	ctx, cancel := context.WithCancel(context.Background())
-	cancels[id] = cancel
-	return ctx
+// conn is one Olaz↔helper connection: commands are read sequentially, replies are written
+// from many goroutines under a lock.
+// Requests and sockets belong to it and end with it.
+type conn struct {
+	net.Conn
+	writeMu sync.Mutex
+
+	ctx     context.Context
+	mu      sync.Mutex
+	cancels map[string]context.CancelFunc
+	sockets map[string]*wsSession
 }
 
-func cancelRequest(id string) {
-	cancelsMu.Lock()
-	defer cancelsMu.Unlock()
-	if cancel, ok := cancels[id]; ok {
+// register makes id cancellable. Called by the command loop, so a CANCEL that follows finds it.
+func (c *conn) register(id string) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(c.ctx)
+	c.mu.Lock()
+	c.cancels[id] = cancel
+	c.mu.Unlock()
+	return ctx, func() {
+		c.mu.Lock()
+		delete(c.cancels, id)
+		c.mu.Unlock()
 		cancel()
 	}
 }
 
-func releaseCancel(id string) {
-	cancelsMu.Lock()
-	defer cancelsMu.Unlock()
-	delete(cancels, id)
-}
-
-// conn is one Olaz↔helper connection: commands are read sequentially, replies are written
-// from many goroutines under a lock.
-type conn struct {
-	net.Conn
-	writeMu sync.Mutex
+func (c *conn) cancel(id string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if cancel, ok := c.cancels[id]; ok {
+		cancel()
+	}
 }
 
 func (c *conn) writeLine(line string) error {
@@ -150,7 +154,9 @@ func (c *conn) writeJSONLine(prefix string, value any) error {
 
 func handleConn(nc net.Conn) {
 	defer nc.Close()
-	c := &conn{Conn: nc}
+	ctx, cancelAll := context.WithCancel(context.Background())
+	defer cancelAll()
+	c := &conn{Conn: nc, ctx: ctx, cancels: map[string]context.CancelFunc{}, sockets: map[string]*wsSession{}}
 
 	reader := bufio.NewReaderSize(nc, 64<<10)
 	for {
@@ -176,26 +182,28 @@ func handleConn(nc net.Conn) {
 					file.Close()
 				}
 			}
+			ctx, release := c.register(id)
 			go func(id, jsonSpec string) {
-				defer releaseCancel(id)
+				defer release()
 				spec := httpRequestSpec{}
 				if err := json.Unmarshal([]byte(jsonSpec), &spec); err != nil {
 					_ = c.writeJSONLine("ERR "+id+" ", httpResponseSpec{Error: "bad request json: " + err.Error()})
 					return
 				}
 				if spec.Stream {
-					performStream(c, id, spec)
+					performStream(ctx, c, id, spec)
 				} else {
-					performRequest(c, id, spec)
+					performRequest(ctx, c, id, spec)
 				}
 			}(id, rest)
 		case "CANCEL":
 			if id != "" {
-				cancelRequest(id)
+				c.cancel(id)
 			}
 		case "WSOPEN":
 			if id != "" {
-				go openWebSocket(c, id, rest)
+				ctx, release := c.register(id)
+				go openWebSocket(ctx, release, c, id, rest)
 			}
 		case "WSSEND":
 			// rest = "text|binary <len>"
@@ -212,14 +220,14 @@ func handleConn(nc net.Conn) {
 				log.Printf("wssend read: %v", err)
 				return
 			}
-			sendWebSocket(id, parts[0], payload)
+			sendWebSocket(c, id, parts[0], payload)
 		case "WSCLOSE":
 			code := 1000
 			if value, err := strconv.Atoi(rest); err == nil {
 				code = value
 			}
 			if id != "" {
-				closeWebSocket(id, code)
+				closeWebSocket(c, id, code)
 			}
 		case "SHUTDOWN":
 			_ = c.writeLine("BYE\n")
@@ -273,14 +281,13 @@ func newUpstreamRequest(ctx context.Context, spec httpRequestSpec) (*http.Reques
 }
 
 // non-streaming: the whole body in one RES frame (base64, capped).
-func performRequest(c *conn, id string, spec httpRequestSpec) {
-	ctx := registerCancel(id)
-	defer releaseCancel(id)
+func performRequest(ctx context.Context, c *conn, id string, spec httpRequestSpec) {
+	timeout := defaultRequestTimeout
 	if spec.TimeoutMs > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, time.Duration(spec.TimeoutMs)*time.Millisecond)
-		defer cancel()
+		timeout = time.Duration(spec.TimeoutMs) * time.Millisecond
 	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 
 	follow, noFollow, err := httpClients()
 	if err != nil {
@@ -333,12 +340,24 @@ func performRequest(c *conn, id string, spec httpRequestSpec) {
 }
 
 // streaming: RESHEAD, then CHUNK frames until END (or ERR). Redirects are answered as a
-// complete RES so Swift can re-issue them with its own per-hop headers.
-func performStream(c *conn, id string, spec httpRequestSpec) {
-	ctx := registerCancel(id)
-	defer releaseCancel(id)
+// complete RES so Swift can re-issue them with its own per-hop headers. END means the body
+// was read to its end: a stalled or cancelled stream is an ERR.
+func performStream(ctx context.Context, c *conn, id string, spec httpRequestSpec) {
 	ctx, requestCancel := context.WithCancel(ctx)
 	defer requestCancel()
+	idle := time.Duration(spec.IdleMs) * time.Millisecond
+	if idle <= 0 {
+		idle = 30 * time.Second
+	}
+	// Started before the request: the wait for the response headers counts as well.
+	watchdog := newStallWatchdog(requestCancel, idle, time.Duration(spec.FirstByteMs)*time.Millisecond)
+	defer watchdog.stop()
+	failure := func(err error) string {
+		if watchdog.fired() {
+			return "timeout: no data from the server"
+		}
+		return cleanError(err)
+	}
 
 	follow, noFollow, err := httpClients()
 	if err != nil {
@@ -362,7 +381,7 @@ func performStream(c *conn, id string, spec httpRequestSpec) {
 	}
 	response, err := client.Do(request)
 	if err != nil {
-		_ = c.writeJSONLine("ERR "+id+" ", httpResponseSpec{Error: "request: " + cleanError(err)})
+		_ = c.writeJSONLine("ERR "+id+" ", httpResponseSpec{Error: "request: " + failure(err)})
 		return
 	}
 	defer response.Body.Close()
@@ -386,18 +405,12 @@ func performStream(c *conn, id string, spec httpRequestSpec) {
 		URL:        response.Request.URL.String(),
 	})
 
-	idle := time.Duration(spec.IdleMs) * time.Millisecond
-	if idle <= 0 {
-		idle = 30 * time.Second
-	}
-	firstByte := time.Duration(spec.FirstByteMs) * time.Millisecond
-	watchdog := newStallWatchdog(requestCancel, idle, firstByte)
-	defer watchdog.stop()
-
 	var total int64
 	buffer := make([]byte, 64<<10)
 	for {
-		watchdog.activity()
+		if total > 0 {
+			watchdog.activity()
+		}
 		n, readErr := response.Body.Read(buffer)
 		if n > 0 {
 			total += int64(n)
@@ -410,10 +423,10 @@ func performStream(c *conn, id string, spec httpRequestSpec) {
 			}
 		}
 		if readErr != nil {
-			if errors.Is(readErr, io.EOF) || errors.Is(readErr, context.Canceled) {
+			if errors.Is(readErr, io.EOF) {
 				_ = c.writeLine("END " + id + "\n")
 			} else {
-				_ = c.writeJSONLine("ERR "+id+" ", map[string]string{"error": "body: " + cleanError(readErr)})
+				_ = c.writeJSONLine("ERR "+id+" ", httpResponseSpec{Error: "body: " + failure(readErr)})
 			}
 			return
 		}
@@ -436,6 +449,11 @@ func cleanError(err error) string {
 		return "canceled"
 	}
 	message := err.Error()
+	// Olaz tells timeouts by this word; Go's "context deadline exceeded" lacks it.
+	var timeout net.Error
+	if errors.As(err, &timeout) && timeout.Timeout() {
+		message = "timeout: " + message
+	}
 	if len(message) > 300 {
 		message = message[:300]
 	}
@@ -450,6 +468,7 @@ type stallWatchdog struct {
 	mu        sync.Mutex
 	last      time.Time
 	firstSeen bool
+	expired   bool
 	idle      time.Duration
 	firstByte time.Duration
 }
@@ -477,6 +496,7 @@ func (w *stallWatchdog) loop() {
 				window = w.firstByte
 			}
 			expired := time.Since(w.last) > window
+			w.expired = expired
 			w.mu.Unlock()
 			if expired {
 				w.cancel()
@@ -491,6 +511,12 @@ func (w *stallWatchdog) activity() {
 	w.last = time.Now()
 	w.firstSeen = true
 	w.mu.Unlock()
+}
+
+func (w *stallWatchdog) fired() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.expired
 }
 
 func (w *stallWatchdog) stop() {
