@@ -163,17 +163,6 @@ private enum Fixture {
         #expect(host.requests == 2)
     }
 
-    @Test func aNewMessageIsShownWhileAPageIsHeld() async {
-        let host = Host()
-        await host.settle(800)
-        await host.up(1800)
-        await host.settle(200)
-        #expect(host.requests == 1)
-        host.engine.messages["c1"]?.append(Fixture.message(5))
-        await host.settle(200)
-        #expect(host.requests == 1, "a new message does not count as the page")
-    }
-
     @Test func aPageWaitsWhileTheViewMoves() async throws {
         let host = Host()
         await host.settle(800)
@@ -187,6 +176,12 @@ private enum Fixture {
         host.land(50)
         await host.settle(300)
         #expect(abs(host.frames.content - content) < 300, "not in the list yet")
+        // A new message at the other end does not wait for the page.
+        let waiting = host.frames.content
+        host.engine.messages["c1"]?.append(Fixture.message(5))
+        await host.settle(300)
+        #expect(host.frames.content > waiting + 20 && host.frames.content < waiting + 600, "only the new message was added")
+        #expect(host.requests == 1)
         NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: scroll)
         await host.settle(400)
         #expect(host.frames.content > content + 1500, "shown once the view rests")

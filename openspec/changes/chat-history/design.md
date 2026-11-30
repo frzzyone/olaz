@@ -28,3 +28,4 @@ The hosted test of the real list found two things the simulation could not: `scr
 
 - [Pages the reader never reaches] → at most three screens, one at a time, only after scrolling.
 - [A jump leaves a gap between two loaded ranges] → the list never shows two ranges as one (2.2).
+- [One page ahead, not more] → nothing is requested while a page waits to be shown, so a reader who flicks without a pause reaches the top after one page. To be lifted, with a limit, if that is felt (1.5).
