@@ -105,7 +105,7 @@
     STR_CONFIRM: 'Xác nhận', STR_CANCEL: 'Hủy', STR_PIN_FRIEND_REACH_PIN_LIMIT: 'Bạn không thể ghim do $0$ đã đạt giới hạn trò chuyện 2 người được ghim.',
     STR_CHECK_NET: 'Vui lòng kiểm tra lại kết nối mạng của bạn.',
   };
-  const fill = (s, args) => (args || []).reduce((acc, a, i) => acc.split('$' + i + '$').join(String(a)), s);
+  const fill = (s, args) => s.replace(/\$(\d)\$/g, (m, i) => (args && args[i] !== undefined ? String(args[i]) : m));
   const T = (key, args) => (lang(key, args) || fill(TEXT[key] || '', args)).replace(/\s+$/, '');
   const NOT_FOUND = () => ({ status: 'invalid', text: T('STR_MESSAGE_NOT_FOUND') });
 

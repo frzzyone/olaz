@@ -315,13 +315,20 @@
     return '';
   };
   // `{msg:{vi,en}, highLightsV2:[…]}` → text with the "%N$s" placeholders filled (`getPreviewMsgInfoChat`, offset ~8294950).
+  // One pass over the template, at most INFO_MAX characters: the sender writes both, and a name that holds a placeholder is text (filling
+  // it again would grow the result exponentially).
+  const INFO_MAX = 4000;
   const infoText = (p) => {
     if (!p || typeof p !== 'object') return '';
     const msg = p.msg;
-    let s = msg && typeof msg === 'object' ? str(msg.vi) || str(msg.en) : str(msg);
-    if (!s) return '';
-    (Array.isArray(p.highLightsV2) ? p.highLightsV2 : []).forEach((h, i) => { s = s.split(`%${i + 1}$s`).join(highlightText(h)); });
-    return s.replace(/%\d+\$s/g, '').trim();
+    const s = (msg && typeof msg === 'object' ? str(msg.vi) || str(msg.en) : str(msg)).slice(0, INFO_MAX);
+    const names = Array.isArray(p.highLightsV2) ? p.highLightsV2 : [];
+    let room = INFO_MAX;
+    return s.replace(/%(\d+)\$s/g, (_, n) => {
+      const name = room > 0 ? highlightText(names[Number(n) - 1]).slice(0, room) : '';
+      room -= name.length;
+      return name;
+    }).slice(0, INFO_MAX).trim();
   };
   const nameDisplay = (uid, fallback) => (uid ? cachedName(String(uid)) : '') || fallback || '';
 
@@ -425,14 +432,14 @@
     const partner = isGroupId(convId) ? str(((Array.isArray(p.descInfo) && p.descInfo[0]) || {}).uid) : convId;
     if (ty === 2 || ty === 3) {
       const name = nameDisplay(partner, str(o.title));
-      return { kind: Object.assign(base, { style: 'friend', title: name ? FALLBACK.becameFriends.replace('$0$', name.length > 20 ? name.slice(0, 20) + '...' : name) : '', description: '', avatars: [meNow() && avatarOf(meNow()) || myAvatar(), partner && avatarOf(partner)].filter(Boolean) }), text: preview };
+      return { kind: Object.assign(base, { style: 'friend', title: name ? FALLBACK.becameFriends.replace('$0$', () => (name.length > 20 ? name.slice(0, 20) + '...' : name)) : '', description: '', avatars: [meNow() && avatarOf(meNow()) || myAvatar(), partner && avatarOf(partner)].filter(Boolean) }), text: preview };
     }
     const reminder = reminderOf(o, p);
     if (reminder) return { kind: Object.assign(base, { style: 'reminder', reminderTitle: reminder.title, reminderStart: reminder.start, reminderRepeat: reminder.repeat }), text: preview };
     const actions = (Array.isArray(p.actions) ? p.actions : []).map((a) => str(a && a.name)).filter(Boolean).slice(0, 2);
     if (ty === 1 && !base.title && !base.description) {
       const name = nameDisplay(partner, '');
-      return { kind: Object.assign(base, { style: 'birthday', title: name ? FALLBACK.birthdayToday.replace('$0$', name.length > 20 ? name.slice(0, 20) + '...' : name) : '', avatars: [partner && avatarOf(partner)].filter(Boolean) }), text: preview };
+      return { kind: Object.assign(base, { style: 'birthday', title: name ? FALLBACK.birthdayToday.replace('$0$', () => (name.length > 20 ? name.slice(0, 20) + '...' : name)) : '', avatars: [partner && avatarOf(partner)].filter(Boolean) }), text: preview };
     }
     return { kind: Object.assign(base, { actions }), text: preview };
   };
