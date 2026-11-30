@@ -112,10 +112,11 @@ struct SharedMediaTile: View {
 /// A file as a row of an inspector list (the chat's file card).
 struct SharedFileRow: View {
     let message: ChatMessage
+    @Environment(ZaloEngine.self) private var engine
 
     var body: some View {
         if case .file(let name, let size, let url) = message.kind {
-            FileCard(name: name, size: size, url: url, mine: false)
+            FileCard(name: name, size: size, url: url, local: engine.localMedia.file(message.conversationId, message.id, .file), mine: false)
                 .padding(.horizontal, 10).padding(.vertical, 8)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
