@@ -19,7 +19,7 @@ Run tests with `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift t
 
 - [x] 3.1 Extract the navigation rule into a pure function and tighten it to the spec. Verify: a table test covers every scheme for main frame, subframe and new window, including `zalo-app://other`, main-frame `about:blank` is allowed, and cancellations are logged except for external links
 - [x] 3.2 Restrict `znet` schemes before transport selection, with `error` then `close` for refused sockets. Verify: a `file://` request for a temp file returns an error and no body with the helper unavailable, and tests cover allowed and refused schemes in mixed case and the logged refusal
-- [ ] 3.3 Confirm that no wire behavior changed. Verify: `ClientFingerprintTests` and `FingerprintProxyTests` pass unmodified, and the `NetworkProxy` diff touches no header code
+- [x] 3.3 Confirm that no wire behavior changed. Verify: `ClientFingerprintTests` and `FingerprintProxyTests` pass unmodified, and the `NetworkProxy` diff touches no header code
 - [x] 3.4 Put the inspector rule in a function of (debug build, environment) and test its four cases. Document `OLAZ_INSPECT` in README's developer section. Verify: tests pass and the README text matches the code
 
 ## 4. Files
