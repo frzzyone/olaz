@@ -248,3 +248,84 @@ struct NetworkHardeningTests {
         #expect(await helper.proxy.ready(seconds: 5))
     }
 }
+
+/// 3.5: sockets belong to the page that opened them. A real web view, so WebKit decides when a page ends.
+@MainActor
+@Suite(.serialized, .timeLimit(.minutes(2)))
+struct PageSocketTests {
+    static let opened = "if ($cmd eq 'WSOPEN') { out(\"WSOPENED $id {}\\n\") }"
+    static let page = """
+        <script>window.s=new WebSocket('wss://127.0.0.1:1/');s.onopen=()=>{window.seen={open:{id:s._id}}}</script>
+        """
+
+    private func harness(_ helper: FakeHelper, page: String = page) throws -> HostHarness {
+        let harness = try HostHarness(files: ["index.html": page])
+        harness.host.network.fingerprint = helper.proxy
+        return harness
+    }
+
+    private func ids(_ helper: FakeHelper, _ command: String) -> [String] {
+        helper.logged(command + " ").map { String($0.split(separator: " ")[1]) }
+    }
+
+    @Test(arguments: ["navigation", "crash"])
+    func reloadedPageOpensItsFirstSocket(_ how: String) async throws {
+        let helper = try FakeHelper(Self.opened)
+        defer { helper.stop() }
+        let harness = try harness(helper)
+        defer { harness.host.shutdown() }
+        _ = try await harness.load(expecting: ["open"])
+        if how == "crash" {
+            _ = await harness.host.evaluate("window.seen = {}")
+            harness.host.webViewWebContentProcessDidTerminate(harness.host.webView)
+            #expect(await eventually(10) { ids(helper, "WSOPEN").count == 2 })
+            var seen: [String: Any] = [:]
+            for _ in 0..<100 where seen.isEmpty {
+                try await Task.sleep(for: .milliseconds(50))
+                seen = await harness.host.evaluate("return window.seen || {}") as? [String: Any] ?? [:]
+            }
+            #expect(!seen.isEmpty, "the new page's socket never opened")
+        } else {
+            _ = await harness.host.evaluate("window.seen = {}")
+            _ = try await harness.load(expecting: ["open"])
+        }
+        let opens = ids(helper, "WSOPEN")
+        #expect(opens.count == 2 && Set(opens).count == 2, "\(opens)")
+        #expect(await eventually { ids(helper, "WSCLOSE") == [opens[0]] }, "\(ids(helper, "WSCLOSE"))")
+    }
+
+    @Test func twoHostsDoNotShareIds() async throws {
+        let helper = try FakeHelper(Self.opened)
+        defer { helper.stop() }
+        let hosts = [try harness(helper), try harness(helper)]
+        defer { hosts.forEach { $0.host.shutdown() } }
+        for harness in hosts { _ = try await harness.load(expecting: ["open"]) }
+        #expect(Set(ids(helper, "WSOPEN")).count == 2)
+    }
+
+    @Test func socketClosedWhileWaitingForTheHelperDoesNotOpen() async throws {
+        let helper = try FakeHelper(Self.opened)
+        defer { helper.stop() }
+        let harness = try harness(helper, page: """
+            <script>const s=new WebSocket('wss://127.0.0.1:1/');s.onclose=()=>{window.seen={closed:{}}};s.close()</script>
+            """)
+        defer { harness.host.shutdown() }
+        _ = try await harness.load(expecting: ["closed"])
+        try await Task.sleep(for: .milliseconds(1500))
+        #expect(Set(ids(helper, "WSOPEN")) == Set(ids(helper, "WSCLOSE")))
+    }
+
+    /// At once, not when the next page (or the blank one) commits: that may never happen. Blocking the main thread
+    /// keeps WebKit from reporting it meanwhile.
+    @Test(arguments: ["shutdown", "crash"])
+    func endingAPageClosesItsSockets(_ how: String) async throws {
+        let helper = try FakeHelper(Self.opened)
+        defer { helper.stop() }
+        let harness = try harness(helper)
+        defer { harness.host.shutdown() }
+        _ = try await harness.load(expecting: ["open"])
+        if how == "shutdown" { harness.host.shutdown() } else { harness.host.webViewWebContentProcessDidTerminate(harness.host.webView) }
+        usleep(500_000)
+        #expect(ids(helper, "WSCLOSE") == ids(helper, "WSOPEN"))
+    }
+}

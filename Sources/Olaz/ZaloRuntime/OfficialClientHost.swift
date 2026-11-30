@@ -280,6 +280,10 @@ extension OfficialClientHost: WKNavigationDelegate {
         onPageEvent?(.startedLoading)
     }
 
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        network.closeAllSockets() // the previous page's: this one's scripts have not run yet
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         if let currentPage { onPageEvent?(.finishedLoading(currentPage)) }
     }
@@ -317,6 +321,7 @@ extension OfficialClientHost: WKNavigationDelegate {
     /// Electron's renderer process can crash; WebKit's content process too. Reload.
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         hostLog.error("web content process terminated — reloading")
+        network.closeAllSockets()
         webView.reload()
     }
 }

@@ -25,6 +25,8 @@ final class NetworkProxy: NSObject, WKScriptMessageHandlerWithReply {
     }
     private let userAgent: String
     private var sockets: [Int: LiveSocket] = [:]
+    /// Sockets waiting for the helper to be ready. Closing one removes it, and then it is not opened.
+    private var pendingOpens: Set<Int> = []
     weak var webView: WKWebView?
     /// Replaced by tests.
     var fingerprint: FingerprintProxy = .shared
@@ -410,8 +412,11 @@ final class NetworkProxy: NSObject, WKScriptMessageHandlerWithReply {
         let protocols = body["protocols"] as? [String] ?? []
         // The fingerprint helper (Chromium's TLS on the upgrade) when it is up; a short wait
         // covers the engine-boot race where the page's first socket opens while it starts.
+        pendingOpens.insert(id)
         Task {
-            if await fingerprint.ready(seconds: 3) {
+            let ready = await fingerprint.ready(seconds: 3)
+            guard self.pendingOpens.remove(id) != nil else { return }
+            if ready {
                 self.openSocketViaHelper(id: id, url: url, protocols: protocols)
             } else {
                 self.openSocketViaURLSession(id: id, url: url, protocols: protocols)
@@ -565,8 +570,14 @@ final class NetworkProxy: NSObject, WKScriptMessageHandlerWithReply {
     }
 
     private func closeSocket(_ body: [String: Any]) {
-        guard let id = (body["id"] as? NSNumber)?.intValue, let socket = sockets.removeValue(forKey: id) else { return }
+        guard let id = (body["id"] as? NSNumber)?.intValue else { return }
         let code = (body["code"] as? NSNumber)?.intValue ?? 1000
+        if pendingOpens.remove(id) != nil {
+            emit(id, "close", ["code": code, "reason": body["reason"] as? String ?? "", "wasClean": true])
+            return
+        }
+        guard let socket = sockets.removeValue(forKey: id) else { return }
+        openedSockets.remove(id)
         socketTrace?("ws#\(id) closed-by-client code=\(code)")
         switch socket {
         case .helper:
@@ -591,6 +602,9 @@ final class NetworkProxy: NSObject, WKScriptMessageHandlerWithReply {
             }
         }
         sockets.removeAll()
+        openedSockets.removeAll()
+        pendingOpens.removeAll()
+        frameCounts.removeAll()
     }
 
     private func emit(_ id: Int, _ type: String, _ payload: [String: Any]) {

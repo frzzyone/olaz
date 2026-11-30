@@ -138,7 +138,9 @@
 
   // ---------------------------------------------------------------- WebSocket
   const sockets = new Map();
-  let nextSocket = 1;
+  // Swift and the helper know sockets by this number, for every page, frame and page load.
+  const start = crypto.getRandomValues(new Uint32Array(2));
+  let nextSocket = (start[0] >>> 12) * 2 ** 32 + start[1] + 1;
   class ProxiedWebSocket extends EventTarget {
     constructor(url, protocols) {
       super();
