@@ -4,13 +4,13 @@ Tests run with Xcode 27 and never contact live services. Each task's test must b
 
 ## 1. Runtime and release
 
-- [ ] 1.1 Gate live-network tests behind `OLAZ_NETWORK_TESTS`. Verify: they are skipped without it
-- [ ] 1.2 Bound the archive parser. Verify: malformed-archive tests pass without a trap
-- [ ] 1.3 Fall back only on 404/410, and drain tool output. Verify: tests with a local server and a noisy tool
-- [ ] 1.4 Verify ZaloCap before each start. Verify: an unsigned tool is refused
-- [ ] 1.5 Single-instance lock before any data is opened. Verify: a second holder is refused and a dead one is not
-- [ ] 1.6 Make release builds complete: fresh helper, both architectures, version, clean tree, licences. Verify: script runs with Go hidden and with a stale helper both fail
-- [ ] 1.7 Add CI with least privilege and pinned actions. Verify: its commands pass locally
+- [x] 1.1 Gate live-network tests behind `OLAZ_NETWORK_TESTS`. Verify: they are skipped without it
+- [x] 1.2 Bound the archive parser. Verify: malformed-archive tests pass without a trap
+- [x] 1.3 Fall back only on 404/410, and drain tool output. Verify: tests with a local server and a noisy tool
+- [x] 1.4 Verify ZaloCap before each start. Verify: an unsigned tool is refused
+- [x] 1.5 Single-instance lock before any data is opened. Verify: a second holder is refused and a dead one is not
+- [x] 1.6 Make release builds complete: fresh helper, both architectures, version, clean tree, licences. Verify: script runs with Go hidden and with a stale helper both fail
+- [x] 1.7 Add CI with least privilege and pinned actions. Verify: its commands pass locally
 
 ## 2. Data and accounts
 

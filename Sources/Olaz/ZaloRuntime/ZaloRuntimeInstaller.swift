@@ -70,6 +70,15 @@ enum ZaloRuntime {
         let current = root.appendingPathComponent("current", isDirectory: true)
         let pending = root.appendingPathComponent("pending", isDirectory: true)
         let work = root.appendingPathComponent("work", isDirectory: true)
+        // A crash during an install leaves the disk image mounted inside `work`, where it cannot be deleted.
+        for name in (try? fm.contentsOfDirectory(atPath: work.path)) ?? [] where name.hasPrefix("mount-") {
+            let detach = Process()
+            detach.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
+            detach.arguments = ["detach", work.appendingPathComponent(name).path, "-force"]
+            detach.standardOutput = FileHandle.nullDevice
+            detach.standardError = FileHandle.nullDevice
+            if (try? detach.run()) != nil { detach.waitUntilExit() }
+        }
         try? fm.removeItem(at: work)
         guard fm.fileExists(atPath: pending.path) else { return }
         guard isComplete(pending) else {
@@ -122,7 +131,11 @@ struct ZaloRuntimeInstaller: Sendable {
 
     struct Failure: LocalizedError {
         let message: String
+        /// The server's answer, when that is what failed.
+        var status: Int?
         var errorDescription: String? { message }
+        /// The server says the file no longer exists, as opposed to any other trouble getting it.
+        var isGone: Bool { status == 404 || status == 410 }
     }
 
     /// Zalo's Developer ID team (VNG ONLINE CO.,LTD) and Zalo.app's bundle identifier.
@@ -131,10 +144,11 @@ struct ZaloRuntimeInstaller: Sendable {
     static let browserUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
 
     var release = ZaloRuntime.pinned
-    /// Whether the DMG zalo.me/pc offers now may stand in when the pinned one cannot be had.
+    /// Whether the DMG zalo.me/pc offers now may stand in when the pinned one is gone (404, 410).
     var allowsLatest = true
     var work = ZaloRuntime.work
     var progress: @Sendable (Step) -> Void = { _ in }
+    var latest: @Sendable () async throws -> ZaloRuntime.Release = { try await Self.latestRelease() }
 
     /// Installs into `destination`, replacing what is there; returns the Zalo version installed.
     func install(into destination: URL) async throws -> String {
@@ -151,9 +165,10 @@ struct ZaloRuntimeInstaller: Sendable {
         defer { try? FileManager.default.removeItem(at: dmg) }
         do {
             try await fetch(release, to: dmg)
-        } catch let error where allowsLatest && !(error is CancellationError) {
+        } catch let error as Failure where allowsLatest && error.isGone {
+            // Only then: what zalo.me offers has no checksum and is a version this build was not tested with.
             runtimeLog.error("runtime: Zalo \(release.version, privacy: .public) unavailable: \(error.localizedDescription, privacy: .public)")
-            try await fetch(try await Self.latestRelease(), to: dmg)
+            try await fetch(try await latest(), to: dmg)
         }
         return try await installFromDiskImage(dmg, into: destination)
     }
@@ -320,7 +335,7 @@ struct ZaloRuntimeInstaller: Sendable {
             if (200..<300).contains(response.status) { return }
             guard (300..<400).contains(response.status), let location = response.headers["location"],
                   let next = URL(string: location, relativeTo: url)?.absoluteURL, next.scheme == "https" else {
-                throw Failure(message: "Máy chủ tải Zalo trả về lỗi HTTP \(response.status).")
+                throw Failure(message: "Máy chủ tải Zalo trả về lỗi HTTP \(response.status).", status: response.status)
             }
             url = next
         }
@@ -328,19 +343,22 @@ struct ZaloRuntimeInstaller: Sendable {
     }
 
     /// Runs a system tool to completion; its stderr becomes the error.
-    private static func run(_ tool: String, _ arguments: [String]) async throws {
+    static func run(_ tool: String, _ arguments: [String]) async throws {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: tool)
         process.arguments = arguments
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = FileHandle.nullDevice
-        let stderr = Pipe()
-        process.standardError = stderr
-        let errors = stderr.fileHandleForReading
+        // A file, not a pipe: a tool that fills a pipe nobody reads never ends.
+        let errors = FileManager.default.temporaryDirectory.appendingPathComponent("olaz-tool-\(UUID().uuidString)")
+        FileManager.default.createFile(atPath: errors.path, contents: nil, attributes: [.posixPermissions: 0o600])
+        defer { try? FileManager.default.removeItem(at: errors) }
+        process.standardError = try FileHandle(forWritingTo: errors)
         let name = process.executableURL?.lastPathComponent ?? tool
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             process.terminationHandler = { process in
-                let message = String(decoding: errors.readDataToEndOfFile(), as: UTF8.self)
+                let output = (try? FileHandle(forReadingFrom: errors))?.readData(ofLength: 4096) ?? Data()
+                let message = String(decoding: output, as: UTF8.self)
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 if process.terminationStatus == 0 {
                     continuation.resume()
@@ -387,7 +405,7 @@ private final class DownloadDelegate: NSObject, URLSessionDownloadDelegate, @unc
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         var error: Error?
         if let status = (downloadTask.response as? HTTPURLResponse)?.statusCode, !(200..<300).contains(status) {
-            error = ZaloRuntimeInstaller.Failure(message: "Máy chủ tải Zalo trả về lỗi HTTP \(status).")
+            error = ZaloRuntimeInstaller.Failure(message: "Máy chủ tải Zalo trả về lỗi HTTP \(status).", status: status)
         } else {
             do {
                 try? FileManager.default.removeItem(at: file)

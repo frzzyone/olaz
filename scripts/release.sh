@@ -2,21 +2,26 @@
 # Builds a distributable Olaz: Developer ID signed, hardened runtime, notarized and stapled.
 # Produces dist/Olaz-<version>.dmg (drag-to-Applications image) and dist/Olaz-<version>.zip (the stapled app).
 #
-#   ./scripts/release.sh                 # version 1.0, profile "olaz-notary"
-#   OLAZ_VERSION=1.1 ./scripts/release.sh
+#   OLAZ_VERSION=1.2 ./scripts/release.sh     # profile "olaz-notary"
 #
 # One-time setup (interactive, asks for an app-specific password from appleid.apple.com):
 #   xcrun notarytool store-credentials "olaz-notary" --apple-id <apple-id> --team-id <team-id>
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-VERSION="${OLAZ_VERSION:-1.0}"
+VERSION="${OLAZ_VERSION:?set OLAZ_VERSION to the version being released}"
 IDENTITY="${OLAZ_SIGN_IDENTITY:-Developer ID Application}"   # codesign matches the identity by substring
 PROFILE="${OLAZ_NOTARY_PROFILE:-olaz-notary}"
 APP="build/Olaz.app"
 DIST="dist"
 ZIP="$DIST/Olaz-$VERSION.zip"
 DMG="$DIST/Olaz-$VERSION.dmg"
+
+if [[ -n "$(git status --porcelain)" ]]; then
+    echo "error: the working tree has changes; a release must match a commit" >&2
+    exit 2
+fi
+command -v go >/dev/null || { echo "error: Go is needed, a release always carries the fingerprint helper" >&2; exit 2; }
 
 if ! security find-identity -v -p codesigning | grep -q "$IDENTITY"; then
     echo "error: no code-signing identity matching '$IDENTITY' in the keychain" >&2
@@ -26,6 +31,10 @@ fi
 echo "==> Building and signing $APP ($VERSION)"
 OLAZ_SIGN_IDENTITY="$IDENTITY" OLAZ_VERSION="$VERSION" ./scripts/make-app.sh release
 codesign --verify --deep --strict --verbose=2 "$APP"
+lipo "$APP/Contents/MacOS/olaz-fingerprint-helper" -verify_arch arm64 x86_64 || { echo "error: fingerprint helper missing or incomplete" >&2; exit 1; }
+for file in LICENSE THIRD_PARTY_NOTICES.txt; do
+    [[ -s "$APP/Contents/Resources/$file" ]] || { echo "error: $file missing from the app" >&2; exit 1; }
+done
 codesign -d --entitlements - "$APP" 2>/dev/null | grep -q allow-jit || { echo "error: JIT entitlement missing" >&2; exit 1; }
 
 mkdir -p "$DIST"
@@ -58,7 +67,7 @@ ditto -c -k --keepParent "$APP" "$ZIP"
 notarize "$ZIP"
 xcrun stapler staple "$APP"
 rm -f "$ZIP"
-ditto -c -k --keepParent "$APP" "$ZIP"   # re-zip the stapled app
+ditto -c -k --norsrc --keepParent "$APP" "$ZIP"   # re-zip the stapled app; AppleDouble files would break its signature under unzip
 
 # 2. A drag-to-Applications DMG, signed, notarized and stapled too.
 echo "==> Creating $DMG"

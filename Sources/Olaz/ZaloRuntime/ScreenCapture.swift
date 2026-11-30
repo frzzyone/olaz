@@ -107,8 +107,10 @@ final class ScreenCapture {
 
     // MARK: Process
 
-    private func launchIfNeeded() throws {
+    func launchIfNeeded() throws {
         if let process, process.isRunning { return }
+        // It runs with Olaz's screen recording permission, from a folder any process of the user can write.
+        try CallHelperSignature.verifyPublisher(of: executable)
         try FileManager.default.createDirectory(at: logDirectory, withIntermediateDirectories: true)
         let process = Process()
         process.executableURL = executable

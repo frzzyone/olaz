@@ -17,6 +17,17 @@ enum CallHelperSignature {
         executable.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     }
 
+    /// Validates one executable of the helper app by Zalo's publisher alone (ZaloCap has its own identifier).
+    static func verifyPublisher(of executable: URL) throws {
+        var code: SecStaticCode?
+        var parsed: SecRequirement?
+        let requirement = #"anchor apple generic and certificate leaf[subject.OU] = "CVB6BX97VM""#
+        guard SecStaticCodeCreateWithPath(executable as CFURL, [], &code) == errSecSuccess, let code,
+              SecRequirementCreateWithString(requirement as CFString, [], &parsed) == errSecSuccess, let parsed,
+              SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSCheckAllArchitectures | kSecCSStrictValidate), parsed) == errSecSuccess
+        else { throw Failure(message: "Công cụ của Zalo không có chữ ký hợp lệ của VNG nên ứng dụng không chạy nó.") }
+    }
+
     /// Full static validation of the helper bundle (all architectures) against `requirement`.
     static func verify(executable: URL, requirement: String = requirement) throws {
         var code: SecStaticCode?

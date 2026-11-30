@@ -56,8 +56,7 @@ A new PC session has no message history except My Cloud, because Zalo keeps hist
 
 ```bash
 xcrun notarytool store-credentials "olaz-notary" --apple-id <apple-id> --team-id <team-id>   # once
-./scripts/release.sh           # → dist/Olaz-1.0.dmg + dist/Olaz-1.0.zip (Developer ID, hardened runtime, notarized, stapled)
-OLAZ_VERSION=1.1 ./scripts/release.sh
+OLAZ_VERSION=1.2 ./scripts/release.sh   # → dist/Olaz-1.2.dmg + .zip (Developer ID, hardened runtime, notarized, stapled); needs Go and a clean tree
 ```
 
 The script signs `build/Olaz.app` with the "Developer ID Application" identity in your keychain, notarizes and
