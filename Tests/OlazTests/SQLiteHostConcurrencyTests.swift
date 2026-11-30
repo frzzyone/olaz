@@ -195,4 +195,14 @@ import SQLite3
             await h.delete("user/messages")
         }
     }
+
+    @Test func textWithAnEmbeddedNULIsStoredWhole() async throws {
+        let h = try host()
+        let text = "ab\u{0}cd"
+        _ = try await h.run("user/messages", Self.statement("CREATE TABLE t (v TEXT)"))
+        _ = try await h.run("user/messages", Self.statement("INSERT INTO t (v) VALUES (?)", [text]))
+        try await h.runs("user/messages", query: "INSERT INTO t (v) VALUES (?)", rows: .init(value: [[text]]))
+        let rows = try await h.all("user/messages", Self.statement("SELECT v FROM t WHERE v = ?", [text]))
+        #expect(rows.map { $0["v"] as? String } == [text, text])
+    }
 }

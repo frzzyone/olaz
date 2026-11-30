@@ -451,7 +451,9 @@ final class SQLiteHost: @unchecked Sendable {
                 switch sqlite3_column_type(prepared, column) {
                 case SQLITE_INTEGER: row[names[i]] = sqlite3_column_int64(prepared, column)
                 case SQLITE_FLOAT: row[names[i]] = sqlite3_column_double(prepared, column)
-                case SQLITE_TEXT: row[names[i]] = String(cString: sqlite3_column_text(prepared, column))
+                case SQLITE_TEXT:
+                    let text = UnsafeBufferPointer(start: sqlite3_column_text(prepared, column), count: Int(sqlite3_column_bytes(prepared, column)))
+                    row[names[i]] = String(decoding: text, as: UTF8.self)
                 case SQLITE_BLOB:
                     let bytes = Int(sqlite3_column_bytes(prepared, column))
                     if bytes > 0, let base = sqlite3_column_blob(prepared, column) { row[names[i]] = Data(bytes: base, count: bytes) }
@@ -487,7 +489,8 @@ final class SQLiteHost: @unchecked Sendable {
                     rc = sqlite3_bind_int64(prepared, position, number.int64Value)
                 }
             case let text as String:
-                rc = sqlite3_bind_text(prepared, position, text, -1, transient)
+                // The byte count, not -1: text is kept past an embedded NUL.
+                rc = sqlite3_bind_text(prepared, position, text, Int32(text.utf8.count), transient)
             case let data as Data:
                 rc = data.withUnsafeBytes { sqlite3_bind_blob(prepared, position, $0.baseAddress, Int32(data.count), transient) }
             default:
