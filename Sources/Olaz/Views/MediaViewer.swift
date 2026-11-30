@@ -364,6 +364,9 @@ private struct MediaViewerContent: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 // The top bar gets its own band instead of covering the top of the photo.
                 .padding(.top, MediaViewerLayout.photoTopBar)
+                .task(id: item.messageId) {
+                    if let url, !encrypted { await engine.keepOpenedPhoto(item.conversationId, item.messageId, url: url) }
+                }
         case .video:
             if let playback = state.playback {
                 VideoPlayerView(playback: playback, fullScreen: FullScreenControl(isOn: state.isFullScreen) {

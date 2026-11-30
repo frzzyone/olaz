@@ -76,7 +76,18 @@ final class ZaloEngine {
     /// Media of this account that is already on this Mac (LocalMedia.swift).
     @ObservationIgnored let localMedia: LocalMedia
 
-    init(localMedia: LocalMedia = LocalMedia()) { self.localMedia = localMedia }
+    @ObservationIgnored let mediaKeeper: MediaKeeper
+
+    init(localMedia: LocalMedia = LocalMedia()) {
+        self.localMedia = localMedia
+        mediaKeeper = MediaKeeper(localMedia: localMedia)
+        mediaKeeper.surroundings = .init(
+            isHidden: { [weak self] id in
+                guard let self, self.conversationActions.hiddenKnown else { return nil }
+                return self.conversationActions.isHidden(id)
+            },
+            chatName: { [weak self] id in self?.conversationIndex[id]?.displayName })
+    }
 
     /// Why the session ended, shown on the login screen (e.g. kicked by another PC login).
     private(set) var signOutNotice: String?
@@ -313,6 +324,7 @@ final class ZaloEngine {
     /// permission, the native call helper.
     func forgetAccount() {
         profile = nil
+        mediaKeeper.clear()
         localMedia.clear()
         conversations = []
         conversationIndex = [:]
@@ -460,6 +472,7 @@ final class ZaloEngine {
                     phone: user["phoneNumber"] as? String
                 )
                 localMedia.use(account: id)
+                mediaKeeper.use(account: id)
             }
         default:
             break

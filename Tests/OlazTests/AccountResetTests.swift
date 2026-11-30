@@ -8,7 +8,7 @@ struct AccountResetTests {
     /// What describes the device or the app run, not the account: it survives a sign-out.
     static let deviceLevel: Set<String> = [
         "phase", "clientVersion", "recentLog", "signOutNotice", "isDebugRendererVisible",
-        "host", "mainProcess", "localMedia", "platform", "loginTimeout", "runtimeInstall", "screenCaptureTool",
+        "host", "mainProcess", "localMedia", "mediaKeeper", "platform", "loginTimeout", "runtimeInstall", "screenCaptureTool",
     ]
     /// Reference types whose own account state is reset elsewhere (asserted below where it can be read).
     static let references: Set<String> = ["conversationUI", "mediaResolver"]

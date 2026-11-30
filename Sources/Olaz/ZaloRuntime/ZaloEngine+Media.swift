@@ -137,6 +137,21 @@ final class MediaResolver {
 }
 
 extension ZaloEngine {
+    /// Media the user opened is kept, if keeping is on (`MediaKeeper`): the cache it was opened from is emptied some day.
+    func keepOpened(_ conversationId: String, _ messageId: String, _ kind: LocalMedia.Kind, file: URL, name: String? = nil) {
+        guard mediaKeeper.isOn else { return }
+        Task { await mediaKeeper.opened(conversationId, messageId, kind, file: file, name: name) }
+    }
+
+    /// A photo in the viewer is only in the URL cache: written out for as long as keeping it takes.
+    func keepOpenedPhoto(_ conversationId: String, _ messageId: String, url: URL) async {
+        guard mediaKeeper.isOn, !url.isFileURL, let data = try? await MediaLoader.shared.data(for: url) else { return }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("olaz-keep-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        guard (try? await Task.detached { try data.write(to: file, options: .withoutOverwriting) }.value) != nil else { return }
+        await mediaKeeper.opened(conversationId, messageId, .photo, file: file)
+    }
+
     /// A copy in the account's local media folder; a video there without a thumbnail of its own gets a poster.
     private func localFile(conversationId: String, messageId: String, kind: MediaKind) async -> URL? {
         switch kind {
@@ -174,6 +189,9 @@ extension ZaloEngine {
                 EngineLog.shared.write("resolveMedia videoThumb is a video → poster \(resolution.logName)")
             }
             EngineLog.shared.write("resolveMedia kind=\(kind.rawValue) → \(resolution.logName)")
+            if case .file(let file) = resolution, let local = LocalMedia.Kind(rawValue: kind.rawValue), local != .videoThumb {
+                self.keepOpened(conversationId, messageId, local, file: file)
+            }
             return resolution
         }
     }

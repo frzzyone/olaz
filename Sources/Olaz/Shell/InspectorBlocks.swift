@@ -116,7 +116,8 @@ struct SharedFileRow: View {
 
     var body: some View {
         if case .file(let name, let size, let url) = message.kind {
-            FileCard(name: name, size: size, url: url, local: engine.localMedia.file(message.conversationId, message.id, .file), mine: false)
+            FileCard(name: name, size: size, url: url, local: engine.localMedia.file(message.conversationId, message.id, .file), mine: false,
+                     opened: { engine.keepOpened(message.conversationId, message.id, .file, file: $0, name: name) })
                 .padding(.horizontal, 10).padding(.vertical, 8)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
