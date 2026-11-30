@@ -201,9 +201,11 @@
   // The hidden-chat state is only trustworthy once the manager's store exists (it needs the user id: before that `getUidsHiddenChat()` is null and
   // `getPIN()` ""), the remote config is decided (`enable_hidden_chat` -1 = not yet) and, when the feature is on, the list has been loaded from the
   // server (`_handleSucess` ran) or an earlier session saved the config (`init()` then skips the fetch and the persisted ids are authoritative).
-  let hiddenFetched = false, hiddenFetchAsked = false, patchedHidden = false;
-  const hiddenStored = () => {
-    try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k && k.endsWith('data_config_hidden_chat')) return true; } } catch {}
+  // Records are per account (`<uid>_data_config_hidden_chat`): another account's says nothing about this one.
+  const accountId = () => String(safe(() => window.__zaloStore.getState().user.userId, '') || '');
+  let hiddenFetchedFor = '', hiddenFetch = { uid: '', tries: 0, next: 0 }, patchedHidden = false;
+  const hiddenStored = (uid) => {
+    try { for (let i = 0; i < localStorage.length; i++) if (localStorage.key(i) === uid + '_data_config_hidden_chat') return true; } catch {}
     return false;
   };
   const hiddenLoaded = () => {
@@ -211,15 +213,22 @@
     if (!patchedHidden && typeof X.hidden._handleSucess === 'function') {
       patchedHidden = true;
       const original = X.hidden._handleSucess;
-      X.hidden._handleSucess = function (...args) { try { return original.apply(this, args); } finally { hiddenFetched = true; schedule(100); } };
+      X.hidden._handleSucess = function (...args) { try { return original.apply(this, args); } finally { hiddenFetchedFor = accountId(); schedule(100); } };
     }
     if (!Array.isArray(safe(() => X.hidden.getUidsHiddenChat(), null))) return false;     // no store yet
     const raw = safe(() => X.cfg && X.cfg.enable_hidden_chat, undefined);
     if (raw === undefined || raw === -1) return false;                                   // config not received
     if (!raw) return true;                                                               // feature off
-    if (hiddenFetched || hiddenStored()) return true;
-    // Feature on but the list was never fetched on this Mac: ask for it once (official `forceGetListHiddenChat`, a read).
-    if (!hiddenFetchAsked && typeof X.hidden.forceGetListHiddenChat === 'function') { hiddenFetchAsked = true; safe(() => X.hidden.forceGetListHiddenChat(), null); }
+    const uid = accountId();
+    if (!uid) return false;
+    if (hiddenFetchedFor === uid || hiddenStored(uid)) return true;
+    // Feature on but this account's list was never fetched on this Mac: ask for it (official `forceGetListHiddenChat`, a read); one that
+    // failed is asked again after 10 s, 20 s … 5 min.
+    if (hiddenFetch.uid !== uid) hiddenFetch = { uid, tries: 0, next: 0 };
+    if (Date.now() >= hiddenFetch.next && typeof X.hidden.forceGetListHiddenChat === 'function') {
+      hiddenFetch.next = Date.now() + Math.min(300000, 10000 * 2 ** Math.min(hiddenFetch.tries++, 5));
+      Promise.resolve(safe(() => X.hidden.forceGetListHiddenChat(), null)).catch(() => diag('hidden list fetch failed'));
+    }
     return false;
   };
   const snapshot = () => {
@@ -345,6 +354,8 @@
   };
 
   const api = {
+    // Whether the current account's hidden chats are known (zcloud-adapter.js lists by conversation only then).
+    hiddenKnown() { return hiddenLoaded(); },
     // After a Swift-side reset: post the current state again even though it did not change on this page.
     republish() { lastKey = ''; publish(); },
 

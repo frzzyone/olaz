@@ -79,6 +79,7 @@ struct GroupCallPickerSheet: View {
                 Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
                     .buttonStyle(.plain)
                     .foregroundStyle(.secondary)
+                    .accessibilityLabel("Xoá nội dung tìm kiếm")
             }
         }
         .padding(.horizontal, 12)

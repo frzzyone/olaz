@@ -56,7 +56,7 @@ enum ChatFormat {
         var out = AttributedString(s)
         if let detector {
             for match in detector.matches(in: s, range: NSRange(s.startIndex..., in: s)) {
-                guard let url = match.url, let r = Range(match.range, in: s),
+                guard let url = match.url, WebLink.isTextLink(url), let r = Range(match.range, in: s),
                       let range = Range<AttributedString.Index>(r, in: out) else { continue }
                 out[range].link = url
                 out[range].underlineStyle = .single
@@ -69,6 +69,15 @@ enum ChatFormat {
 
     /// URL scheme used for clickable @mentions (handled by `MessageRow`, never opened externally).
     static let mentionScheme = "zalomention"
+
+    enum LinkAction: Equatable { case open, mention(String), ignore }
+
+    /// What a click on a link in message text does. Checked again here: nothing but `linkified` may have made the link.
+    static func linkAction(_ url: URL) -> LinkAction {
+        guard url.scheme == mentionScheme else { return WebLink.isTextLink(url) ? .open : .ignore }
+        let uid = String(url.absoluteString.dropFirst(mentionScheme.count + 1))
+        return uid.isEmpty ? .ignore : .mention(uid)
+    }
 
     /// Link-detected text plus official @mention highlighting. Ranges are the message's
     /// `mentions` (UTF-16 offsets); a range that does not start with "@" is ignored.
@@ -108,11 +117,38 @@ private func brandStyle(onMine mine: Bool) -> AnyShapeStyle {
     mine ? AnyShapeStyle(Color.white) : AnyShapeStyle(TintShapeStyle())
 }
 
+/// For text whose links come from a message: web, mail and phone links open, a clicked @mention opens that member's 1-1 chat.
+struct MessageLinks: ViewModifier {
+    @Environment(ZaloEngine.self) private var engine
+
+    func body(content: Content) -> some View {
+        content.environment(\.openURL, OpenURLAction { url in
+            switch ChatFormat.linkAction(url) {
+            case .open: return .systemAction
+            case .mention(let uid): engine.navigationRequest = uid
+            case .ignore: break
+            }
+            return .handled
+        })
+    }
+}
+
 private extension View {
     /// Carries the coach mark of the tour's "message" step (the newest message of the chat). It sits in a background so the row
     /// keeps its identity when a newer message takes the mark over.
     func messageTourAnchor(_ active: Bool) -> some View {
-        background { if active { Color.clear.tourAnchor(.message, arrowEdge: .trailing) } }
+        modifier(MessageTourAnchor(active: active))
+    }
+}
+
+/// Only while the tour's "message" step runs: in the lazy stack the anchor's appear / disappear hooks fire on every re-insertion of the
+/// row, and when an album re-laid the rows out that became an endless layout loop.
+private struct MessageTourAnchor: ViewModifier {
+    @Environment(ShellModel.self) private var shell
+    let active: Bool
+
+    func body(content: Content) -> some View {
+        content.background { if active, shell.tour == .message { Color.clear.tourAnchor(.message, arrowEdge: .trailing) } }
     }
 }
 
@@ -373,7 +409,7 @@ struct MessageRow: View {
                 }
             }
             if actions.isProtected {
-                Text("Trò chuyện này đã bật Chặn chia sẻ")
+                Text(actions.blockedText)
             }
         }
         if actions.recall || actions.delete != nil {
@@ -520,13 +556,7 @@ struct MessageRow: View {
                                     size: scaled(14), accent: ChatPalette.accent(accentStored)))
             .font(.system(size: scaled(14)))
             .fixedSize(horizontal: false, vertical: true)
-            .environment(\.openURL, OpenURLAction { url in
-                // A clicked @mention opens that member's 1-1 chat.
-                guard url.scheme == ChatFormat.mentionScheme else { return .systemAction }
-                let uid = String(url.absoluteString.dropFirst(ChatFormat.mentionScheme.count + 1))
-                if !uid.isEmpty { engine.navigationRequest = uid }
-                return .handled
-            })
+            .modifier(MessageLinks())
     }
 
     private var stickerPlaceholder: some View {
@@ -693,6 +723,19 @@ private extension View {
     }
 }
 
+extension View {
+    /// A click target that is not a `Button` (its content holds buttons of its own): the keyboard and VoiceOver open it too.
+    func opensOnActivate(_ label: String, _ action: @escaping () -> Void) -> some View {
+        onTapGesture(perform: action)
+            .focusable(interactions: .activate)
+            .onKeyPress(keys: [.return, .space], phases: .down) { _ in action(); return .handled }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(label)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { action() }
+    }
+}
+
 struct PhotoView: View {
     let url: URL?
     let width: Int
@@ -731,8 +774,7 @@ struct PhotoView: View {
         .chatMediaBox(size, fixed: tile != nil)
         .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
         .contentShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
-        .onTapGesture { openViewer() }
-        .accessibilityAddTraits(.isButton)
+        .opensOnActivate("Xem ảnh của \(senderName)", openViewer)
     }
 
     private func openViewer() {
@@ -791,9 +833,8 @@ struct VideoThumb: View {
         }
         .clipShape(RoundedRectangle(cornerRadius: tile == nil ? 16 : 8, style: .continuous))
         .contentShape(RoundedRectangle(cornerRadius: tile == nil ? 16 : 8, style: .continuous))
-        .onTapGesture { start() }
+        .opensOnActivate("Phát video của \(senderName)", start)
         .onDisappear { loadTask?.cancel(); loadTask = nil; if phase == .loading { phase = .idle } }
-        .accessibilityAddTraits(.isButton)
     }
 
     @ViewBuilder
@@ -995,6 +1036,13 @@ private struct VoiceView: View {
     }
 }
 
+extension ShellOpenPolicy {
+    /// A received file: neither the name it is shown under nor the item itself may run code.
+    static func mayOpenReceived(_ file: URL, displayName: String) -> Bool {
+        !mayExecute(file, displayName: displayName) && mayOpen(file)
+    }
+}
+
 struct FileCard: View {
     let name: String
     let size: Int64
@@ -1010,11 +1058,11 @@ struct FileCard: View {
         Task {
             defer { downloading = false }
             guard let local = try? await MediaLoader.shared.localFile(for: url) else { return }
-            if ShellOpenPolicy.mayExecute(local, displayName: name) {
+            if ShellOpenPolicy.mayOpenReceived(local, displayName: name) {
+                NSWorkspace.shared.open(local)
+            } else {
                 NSWorkspace.shared.activateFileViewerSelecting([local])
                 note = "Đã mở trong Finder vì tệp có thể chạy mã"
-            } else {
-                NSWorkspace.shared.open(local)
             }
         }
     }

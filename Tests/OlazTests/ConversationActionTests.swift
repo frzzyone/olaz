@@ -334,7 +334,8 @@ import JavaScriptCore
 
 @Suite struct ConversationActionsAdapterTests {
     /// Fake page: only the hidden-chat manager and the config exist, so the adapter can only post the early `{hidden}` shape.
-    private func harness(store: Bool, cfg: String, stored: Bool) -> JSContext {
+    /// `key`: the saved hidden-chat record in the store, the signed-in account being `u`.
+    private func harness(store: Bool, cfg: String, stored: Bool, key: String = "u_data_config_hidden_chat") -> JSContext {
         let ctx = JSContext()!
         ctx.exceptionHandler = { _, e in Issue.record("JS: \(String(describing: e))") }
         ctx.evaluateScript("""
@@ -344,8 +345,10 @@ import JavaScriptCore
         var setTimeout = function (f, ms) { __timers.push({ f: f, at: __now + (ms || 0) }); return __timers.length; };
         var clearTimeout = function () {}; var setInterval = function () { return 0; };
         function __pump(step) { __now += step; var due = __timers.filter(function (t) { return t.at <= __now; }); __timers = __timers.filter(function (t) { return t.at > __now; }); due.forEach(function (t) { t.f(); }); }
-        var localStorage = { _k: \(stored ? "['u_data_config_hidden_chat']" : "[]"), get length() { return this._k.length; }, key: function (i) { return this._k[i]; } };
+        var localStorage = { _k: \(stored ? "['\(key)']" : "[]"), get length() { return this._k.length; }, key: function (i) { return this._k[i]; } };
         window.webkit = { messageHandlers: { zstate: { postMessage: function (m) { posts.push(m); } }, zlog: { postMessage: function () {} } } };
+        var user = { userId: 'u' };
+        window.__zaloStore = { getState: function () { return { user: user }; } };
         var manager = {
           _handleSucess: function () {},
           getUidsHiddenChat: function () { return \(store ? "['g77']" : "null"); },
@@ -404,6 +407,51 @@ import JavaScriptCore
         #expect(posts(ctx) >= 1)
         #expect(ctx.evaluateScript("fetchAsked")!.toInt32() == 0)
         #expect(ctx.evaluateScript("typeof posts[0].convActions.epoch")!.toString() == "number")
+    }
+
+    /// Another account's record (also one whose id merely ends like ours) says nothing about this account: unknown, and the list is asked for.
+    @Test(arguments: ["a_data_config_hidden_chat", "xu_data_config_hidden_chat", "_data_config_hidden_chat"])
+    func anotherAccountsRecordIsIgnored(_ key: String) {
+        let ctx = harness(store: true, cfg: "true", stored: true, key: key)
+        load(ctx)
+        ctx.evaluateScript("__pump(1000); window.__zaloConvActions.republish();")
+        #expect(posts(ctx) == 0)
+        #expect(ctx.evaluateScript("fetchAsked")!.toInt32() == 1)
+        #expect(ctx.evaluateScript("window.__zaloConvActions.hiddenKnown()")!.toBool() == false)
+        ctx.evaluateScript("manager._handleSucess({}); __pump(1000);")
+        #expect(posts(ctx) == 1 && ctx.evaluateScript("window.__zaloConvActions.hiddenKnown()")!.toBool())
+    }
+
+    @Test func noAccountMeansNothingIsKnown() {
+        let ctx = harness(store: true, cfg: "true", stored: true)
+        ctx.evaluateScript("user = {};")
+        load(ctx)
+        ctx.evaluateScript("__pump(1000); window.__zaloConvActions.republish(); manager._handleSucess({}); __pump(1000);")
+        #expect(posts(ctx) == 0)
+    }
+
+    /// A list fetched for one account does not make the next one's known.
+    @Test func aFetchedListBelongsToItsAccount() {
+        let ctx = harness(store: true, cfg: "true", stored: false)
+        load(ctx)
+        ctx.evaluateScript("__pump(1000); manager._handleSucess({}); __pump(1000);")
+        #expect(posts(ctx) == 1)
+        ctx.evaluateScript("user = { userId: 'v' }; window.__zaloConvActions.republish();")
+        #expect(posts(ctx) == 1 && ctx.evaluateScript("fetchAsked")!.toInt32() == 2)
+    }
+
+    /// A fetch that failed is asked again, ever more slowly: a stale record no longer stands in for it.
+    @Test func aFailedFetchIsAskedAgainWithBackoff() {
+        let ctx = harness(store: true, cfg: "true", stored: false)
+        load(ctx)
+        let asked = { (seconds: Int) -> Int32 in
+            ctx.evaluateScript("__now += \(seconds) * 1000; window.__zaloConvActions.republish(); window.__zaloConvActions.republish();")
+            return ctx.evaluateScript("fetchAsked")!.toInt32()
+        }
+        #expect(asked(0) == 1 && asked(9) == 1 && asked(2) == 2 && asked(15) == 2 && asked(6) == 3 && asked(41) == 4)
+        // Never slower than every five minutes.
+        #expect(asked(86400) == 5 && asked(86400) == 6 && asked(86400) == 7 && asked(299) == 7 && asked(2) == 8)
+        #expect(posts(ctx) == 0)
     }
 
     @Test func featureOffIsKnownImmediately() {
@@ -472,5 +520,37 @@ import JavaScriptCore
     @Test func newlyHiddenChatsLoseTheirBanners() {
         #expect(NotificationPolicy.newlyHidden(old: ["a"], new: ["a", "b", "g1"]) == ["b", "g1"])
         #expect(NotificationPolicy.newlyHidden(old: ["a"], new: []).isEmpty)
+    }
+}
+
+/// zCloud lists media by conversation: it too must wait for the account's hidden chats.
+@Suite struct CloudHiddenChatTests {
+    @Test func nothingIsListedUntilTheHiddenChatsAreKnown() {
+        let h = ScriptHarness(prelude: """
+        var webkit = { messageHandlers: { zstate: { postMessage: function () {} }, zlog: { postMessage: function () {} } } };
+        var one = function () { var c = function () {}; c.getInstance = function () { return new c(); };
+          Array.prototype.forEach.call(arguments, function (m) { c.prototype[m] = async function () { asked++; return []; }; }); return c; };
+        var asked = 0, dec = function () {}; dec.instance = function () { return { decryptCloudInfo: function () {} }; };
+        var hidden = { enableHiddenChat: function () { return true; }, isThreadHidden: function () { return false; }, getUidsHiddenChat: function () { return []; } };
+        var mods = { qwfD: { a: one('usage', 'getCloudUsageByConversation') }, '/1VS': { CloudService: one('filterAndSort', 'downloadWithMultiSrc', 'getCloudItem') },
+          t9fU: { CloudConfigv2: one('isPaidUser', 'isFreev2') }, tP1L: { a: { getCloudSettings: function () {}, getUsageZCloudV2: function () {} } }, Ivja: { a: dec },
+          xn9U: { a: one('getFullPackageName', 'getInfo') }, bWos: { a: { getzCloudCachePath: function () {}, getConversationIdFromCloudItem: function () {} } },
+          FDxV: { a: function () { return 'Download by cloud item'; }, b: function () {} }, u4F8: { zCloudPlans: {}, CLOUD_EVENT_TYPES: {} },
+          '1pet': { MSG_PHOTO: 1, MSG_VIDEO: 2, MSG_FILE: 3, MSG_VOICE: 4 }, EFQ6: { a: hidden } };
+        window.__zaloRequire = { c: {} };
+        Object.keys(mods).forEach(function (k) { window.__zaloRequire.c[k] = { exports: mods[k] }; });
+        window.__zaloStore = { getState: function () { return { user: { userId: 'u' } }; } };
+        window.__zaloEachExport = function () {}; window.__zaloDI = function () { return []; };
+        """)
+        h.load("zcloud-adapter.js")
+        h.ctx.evaluateScript("__now += 1000")
+        let listed = { h.run("l", "window.__zaloCloud.list({})", steps: 3, step: 10) }
+        for setup in ["", "window.__zaloConvActions = {}", "window.__zaloConvActions = { hiddenKnown: function () { return false; } }"] {
+            h.ctx.evaluateScript(setup)
+            #expect((listed()?["error"] as? String ?? "").contains("trò chuyện ẩn"), "\(setup)")
+        }
+        #expect(h.number("asked") == 0)
+        h.ctx.evaluateScript("window.__zaloConvActions = { hiddenKnown: function () { return true; } }")
+        #expect(listed()?["error"] == nil && h.number("asked") == 1 && h.failures.isEmpty)
     }
 }

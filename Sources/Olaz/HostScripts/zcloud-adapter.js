@@ -179,7 +179,8 @@
   };
   // Fail closed: without the official hidden-chat lookup, nothing grouped by conversation is shown (it could
   // expose "Trò chuyện ẩn").
-  const hiddenReady = () => !!S.hidden;
+  const hiddenReady = () => !!S.hidden && safe(() => window.__zaloConvActions.hiddenKnown(), false) === true;
+  let hiddenShown = false;   // what the last publish went by
   const hiddenIds = () => {
     if (!S.hidden || !safe(() => S.hidden.enableHiddenChat(), false)) return [];
     return safe(() => S.hidden.getUidsHiddenChat(), []) || [];
@@ -259,7 +260,8 @@
           });
           emit('types', { media, myCloud: myTypes });
           emit('conversations', hiddenReady() ? buildConversations(u.usageByConversation) : []);
-          emit('hiddenLookup', hiddenReady());
+          hiddenShown = hiddenReady();
+          emit('hiddenLookup', hiddenShown);
         }
         emit('settings', settingsSnapshot());
         emit('loaded', true);
@@ -464,7 +466,7 @@
     on(E.ADD_CLOUD_ITEMS, itemsChanged);
     on(E.REMOVE_CLOUD_ITEMS, removed);
     on(E.REMOVE_THREAD_CLOUD, threadRemoved);
-    setInterval(() => { emit('settings', settingsSnapshot()); }, 3000);
+    setInterval(() => { emit('settings', settingsSnapshot()); if (!hiddenShown && hiddenReady()) publish(false); }, 3000);
     setInterval(() => publish(false), 60000);
     publish(true);
   };

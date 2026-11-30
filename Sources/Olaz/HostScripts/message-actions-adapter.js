@@ -64,7 +64,7 @@
 //   PinsJSON: {convId, ready, canPin, items:[{ref ('type:id'), kind: 'message'|'note'|'link'|'poll'|'reminder', title, sender, thumb,
 //              msgId, cliMsgId}]}   (newest pin first, as the official board keeps them)
 //   describe → {forward: 'ok'|'blocked'|'', recall, delete: 'forMe'|'plain'|'', pin, star: 'star'|'unstar'|'blocked'|'', starred,
-//              protected (Chặn chia sẻ: no copying either), pinned}
+//              protected (Chặn chia sẻ: no copying either), unverified (protected only because the check could not be read), pinned}
 (() => {
   'use strict';
   if (window.__zaloMsgActions) return;
@@ -105,8 +105,10 @@
     STR_CONFIRM: 'Xác nhận', STR_CANCEL: 'Hủy', STR_PIN_FRIEND_REACH_PIN_LIMIT: 'Bạn không thể ghim do $0$ đã đạt giới hạn trò chuyện 2 người được ghim.',
     STR_CHECK_NET: 'Vui lòng kiểm tra lại kết nối mạng của bạn.',
   };
-  const fill = (s, args) => (args || []).reduce((acc, a, i) => acc.split('$' + i + '$').join(String(a)), s);
+  const fill = (s, args) => s.replace(/\$(\d)\$/g, (m, i) => (args && args[i] !== undefined ? String(args[i]) : m));
   const T = (key, args) => (lang(key, args) || fill(TEXT[key] || '', args)).replace(/\s+$/, '');
+  const UNVERIFIED = 'Chưa kiểm tra được quyền chia sẻ của trò chuyện này. Hãy thử lại sau giây lát.';   // MessageMenu.unverifiedText
+  const blockedReply = (menu) => ({ status: 'denied', text: menu.unverified ? UNVERIFIED : T('STR_BLOCK_SHARING_ACTION_BLOCKED') });
   const NOT_FOUND = () => ({ status: 'invalid', text: T('STR_MESSAGE_NOT_FOUND') });
 
   // ---- the conversation: chat type, "Chặn chia sẻ", pin allowance (memoised briefly: `describe` runs for every message of a flush) ----
@@ -123,13 +125,14 @@
     if (hit && Date.now() - hit.at < 1000) return hit;
     const CT = safe(() => consts().CONVERSATION_TYPE, {}) || {};
     const type = safe(() => mod('jSEC').a(convId), CT.UNKNOWN);
-    const isProtected = safe(() => !!mod('czzM').ConversationPrivacy.GetModule().isContentProtected(convId), false);
+    // null = the check is missing or failed: sharing is refused until it answers.
+    const isProtected = safe(() => !!mod('czzM').ConversationPrivacy.GetModule().isContentProtected(convId), null);
     const oa = type === CT.FRIEND && safe(() => !!mod('UiPd').default.isOA(convId), false);
     let pinChat = false;
     // Official `he` chat part: not unknown / My Cloud, not an OA, groups by allowance.
     if (type === CT.GROUP) pinChat = groupPinAllowance(safe(() => mod('Gm1y').default.getGroupByIdSync(convId), null));
     else if (type === CT.FRIEND) pinChat = !oa;
-    const c = { at: Date.now(), type, cloud: type === CT.CLOUD, group: type === CT.GROUP, friend: type === CT.FRIEND && !oa, protected: isProtected, pinChat };
+    const c = { at: Date.now(), type, cloud: type === CT.CLOUD, group: type === CT.GROUP, friend: type === CT.FRIEND && !oa, protected: isProtected !== false, unverified: isProtected === null, pinChat };
     ctxCache.set(convId, c);
     if (ctxCache.size > 40) ctxCache.delete(ctxCache.keys().next().value);
     return c;
@@ -183,7 +186,7 @@
     const raw = m;
     convId = String(convId);
     const ctx = ctxOf(convId);
-    const out = { forward: '', recall: false, delete: '', pin: false, star: '', starred: false, protected: ctx.protected, pinned: false };
+    const out = { forward: '', recall: false, delete: '', pin: false, star: '', starred: false, protected: ctx.protected, unverified: ctx.unverified, pinned: false };
     try {
       const list = Array.isArray(raw.message) && !P.E(raw) ? raw.message : null;
       if (forwardable(P, raw)) out.forward = ctx.protected ? 'blocked' : 'ok';
@@ -263,7 +266,7 @@
     const s = await subject(convId, msgId);
     if (typeof s === 'string') return answerFor(s);
     const { P, C, raw, menu } = s;
-    if (menu.forward === 'blocked') return { status: 'denied', text: T('STR_BLOCK_SHARING_ACTION_BLOCKED') };
+    if (menu.forward === 'blocked') return blockedReply(menu);
     if (menu.forward !== 'ok') return { status: 'invalid', text: T('STR_MSG_SHARE_ERROR') };
     const ids = [...new Set((Array.isArray(targets) ? targets : []).map((x) => String(x)).filter(Boolean))];
     const limit = num(cfg().forward_conv_limit) || 100;
@@ -340,7 +343,8 @@
     // A single-sticker group is deleted through its sticker, as the official item does.
     const target = P.F(raw) && raw.message[0] ? raw.message[0] : raw;
     const mine = String(target.fromUid) === '0' || String(target.fromUid) === meNow();
-    if (!confirmed && mine && cfg().enable_popup_confim_del) {
+    // Asked unless the config says it is off: a missing config must not delete without asking.
+    if (!confirmed && mine && (cfg().enable_popup_confim_del ?? true)) {
       return { status: 'confirm', title: T('STR_POPUP_DELETE_MSG_TITLE'), message: T('STR_POPUP_DELETE_MSG_DES'),
         ok: T('STR_POPUP_DELETE_MSG_BT_DEL'), cancel: T('STR_POPUP_DELETE_MSG_BT_CLOSE') };
     }
@@ -416,7 +420,7 @@
     if (!fn(storage, 'addStarMessages') || !fn(store, 'dispatch') || !A) return { status: 'not-ready' };
     try {
       if (on) {
-        if (menu.star === 'blocked') return { status: 'denied', text: T('STR_BLOCK_SHARING_ACTION_BLOCKED') };
+        if (menu.star === 'blocked') return blockedReply(menu);
         if (menu.star === 'unstar') return { status: 'done' };
         if (menu.star !== 'star') return { status: 'invalid', text: T('STR_TOAST_ERROR') };
         const now = timeNow();
@@ -805,12 +809,13 @@
     return { status: 'done' };
   });
 
-  // "Chặn chia sẻ" read now (not from the memo `describe` uses): native Copy asks before writing the pasteboard.
+  // "Chặn chia sẻ" read now, null = unknown (not from the memo `describe` uses): native Copy asks before writing the pasteboard.
   const isProtected = async (convId) => {
     convId = String(convId);
-    if (!(await core.ready())) return false;
+    if (!(await core.ready())) return null;
     ctxCache.delete(convId);
-    return !!ctxOf(convId).protected;
+    const c = ctxOf(convId);
+    return c.unverified ? null : c.protected;
   };
 
   // New session: nothing read for the previous account is kept.
