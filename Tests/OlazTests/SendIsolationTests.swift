@@ -174,6 +174,20 @@ import SwiftUI
         #expect(store.takeWithNotice(for: "c2")?.unconfirmed == true)
     }
 
+    /// A send that was in flight at logout is answered afterwards: its text belongs to the previous account.
+    @Test func textOfThePreviousAccountIsNotStashed() {
+        var store = FailedDraftStore()
+        let before = store.saved
+        store.stash(ComposerDraft(text: "a"), for: "c1", from: before)
+        #expect(store.has("c1"))
+        store = FailedDraftStore()
+        store.stash(ComposerDraft(text: "b"), for: "c1", unconfirmed: true, from: before)
+        store.noteUnconfirmed("c1", from: before)
+        #expect(!store.has("c1") && store.revision == 0)
+        store.stash(ComposerDraft(text: "c"), for: "c1", from: store.saved)
+        #expect(store.takeWithNotice(for: "c1")?.unconfirmed == false)
+    }
+
     @MainActor @Test func withoutAPageNothingWasSent() async {
         let engine = ZaloEngine()
         #expect(await engine.sendTextOutcome("x", to: "c1") == .failed)

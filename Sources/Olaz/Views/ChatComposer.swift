@@ -319,6 +319,7 @@ struct ChatComposer: View {
         }
         let taken = typingStickers.take(ComposerDraft(text: draft, mentions: mentions))
         sendingSuggestion = sticker.id
+        let session = engine.failedDrafts.saved
         draft = ""
         mentions = []
         Task {
@@ -334,7 +335,7 @@ struct ChatComposer: View {
             case .locked(let text), .failed(let text), .unsupported(let text):
                 // The composer for this conversation takes the text back (ChatView `restoreFailedDraft`, also when the view is gone). Silently:
                 // this toast is the one message about this failure.
-                engine.failedDrafts.stash(taken.draft, for: target, silent: true)
+                engine.failedDrafts.stash(taken.draft, for: target, silent: true, from: session)
                 CardActionCenter.shared.show(text, in: target)
             default: break
             }

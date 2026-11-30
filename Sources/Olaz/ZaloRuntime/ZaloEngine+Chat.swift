@@ -52,8 +52,9 @@ extension ZaloEngine {
     /// comes back with says to check first.
     @discardableResult
     func sendText(_ text: String, to id: String) async -> Bool {
+        let session = failedDrafts.saved
         let outcome = await sendTextOutcome(text, to: id)
-        if outcome == .unconfirmed { failedDrafts.noteUnconfirmed(id) }
+        if outcome == .unconfirmed { failedDrafts.noteUnconfirmed(id, from: session) }
         return outcome == .sent
     }
 

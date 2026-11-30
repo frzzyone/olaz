@@ -217,14 +217,14 @@ struct ChatView: View {
         draftMentions = []
         replyTo = nil
         sendTick += 1
-        let (engine, id) = (engine, id)
+        let (engine, id, session) = (engine, id, engine.failedDrafts.saved)
         Task {
             let outcome = await engine.sendTextOutcome(sentDraft, to: id, quoting: sentReply?.id, mentions: sentMentions)
             guard outcome != .sent else { return }
             // Not sent, or not known to be. The view may be gone by now (conversation switched): the engine keeps the text and the
             // composer shown for this conversation takes it back (`restoreFailedDraft`).
             engine.failedDrafts.stash(ComposerDraft(text: sentDraft, mentions: sentMentions, replyTo: sentReply), for: id,
-                                      unconfirmed: outcome == .unconfirmed)
+                                      unconfirmed: outcome == .unconfirmed, from: session)
         }
     }
 

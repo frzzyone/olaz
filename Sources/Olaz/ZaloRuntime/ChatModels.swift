@@ -107,12 +107,15 @@ struct FailedDraftStore {
     func has(_ id: String) -> Bool { drafts[id] != nil }
 
     /// `silent`: the failure is reported elsewhere (a specific toast), so putting the text back needs no "not sent" notice. A silent stash
-    /// merged with a normal one stays normal.
+    /// merged with a normal one stays normal. `session`: the `saved` box when the send began; a send answered after a logout is dropped.
     /// The next text stashed for `id` may have been sent: whoever stashes it only knows that it was not confirmed.
-    mutating func noteUnconfirmed(_ id: String) { unconfirmed.insert(id) }
+    mutating func noteUnconfirmed(_ id: String, from session: ConversationDrafts? = nil) {
+        if session == nil || session === saved { unconfirmed.insert(id) }
+    }
 
-    mutating func stash(_ draft: ComposerDraft, for id: String, silent isSilent: Bool = false, unconfirmed isUnconfirmed: Bool = false) {
-        guard !draft.text.isEmpty else { return }
+    mutating func stash(_ draft: ComposerDraft, for id: String, silent isSilent: Bool = false, unconfirmed isUnconfirmed: Bool = false,
+                        from session: ConversationDrafts? = nil) {
+        guard !draft.text.isEmpty, session == nil || session === saved else { return }
         if isUnconfirmed { noteUnconfirmed(id) }
         if drafts[id] == nil { if isSilent { silent.insert(id) } } else if !isSilent { silent.remove(id) }
         drafts[id] = drafts[id].map { $0.appending(draft) } ?? draft
