@@ -105,6 +105,12 @@ final class EngineLog {
         }
     }
 
+    /// Whether a bridge call gets a line. The skipped ones are too many to be useful.
+    static func logsCall(_ key: String) -> Bool {
+        if key.contains("ZLog") || key.hasPrefix("$zelectron.store") || key.hasPrefix("$znode.sqliteHost") { return false }
+        return key != "$znode.crypto.hash" && key != "$znode.fs.access"
+    }
+
     /// Argument summary without values or key names (keys can be ids): `(string, object{3}, bytes[512])`.
     static func shape(_ args: [Any]) -> String {
         "(" + args.map { arg -> String in

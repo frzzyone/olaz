@@ -252,7 +252,7 @@ final class ZaloEngine {
         host.onConsole = { [weak self] line in self?.log(line) }
         host.onDiagnostic = { log.write("console " + String($0.prefix(300))) }
         host.bridge.trace = { key, args in
-            guard !key.contains("ZLog"), !key.hasPrefix("$zelectron.store"), !key.hasPrefix("$znode.sqliteHost") else { return }
+            guard EngineLog.logsCall(key) else { return }
             log.write("bridge \(key)\(EngineLog.shape(args))")
         }
         host.bridge.onHandlerError = { key, error in log.write("bridge-error \(key): \(EngineLog.describe(error))") }

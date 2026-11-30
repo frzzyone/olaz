@@ -54,6 +54,16 @@ struct LogPrivacyTests {
         #expect((try? String(contentsOf: log.url, encoding: .utf8))?.contains("queued while the disk is busy") == true)
     }
 
+    @Test func bulkCallsAreNotLogged() {
+        // A phone sync makes about 100,000 of the first two: the log would rotate before anyone could read it.
+        for key in ["$znode.crypto.hash", "$znode.fs.access", "$zelectron.store.get", "$znode.sqliteHost.post", "$zlog.ZLog.info"] {
+            #expect(!EngineLog.logsCall(key), "\(key)")
+        }
+        for key in ["$znode.crypto.hashFile", "$znode.fs.accessSync", "$znode.fsExtra.ensureDir", "ipc:shared-worker-run"] {
+            #expect(EngineLog.logsCall(key), "\(key)")
+        }
+    }
+
     @Test func argumentShapesHoldNoKeysOrValues() {
         let shape = EngineLog.shape(["0901234567", ["3912345678": "Nguyễn Văn A", "token": "abc"], Data([1, 2, 3]), 5, true, ["x"]])
         #expect(shape == "(string, object{2}, bytes[3], number, bool, array[1])")
