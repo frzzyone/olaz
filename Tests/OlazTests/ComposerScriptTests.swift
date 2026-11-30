@@ -165,6 +165,29 @@ struct ComposerScriptTests {
         #expect(json(h, "calls") == "[[\"_uploadFile\"]]" && h.failures.isEmpty)
     }
 
+    /// An official upload that never answers: the caller gets an answer, and the action no longer claims the page's toasts. Nothing is retried.
+    @Test func aStuckUploadAnswersAndLetsGoOfTheToasts() {
+        let h = harness(before: """
+        var document = { body: { appendChild: function () {} }, createElement: function () {
+          var on = {}; return { style: {}, files: [{ name: 'a.jpg', type: 'image/jpeg' }], remove: function () {}, addEventListener: function (e, f) { on[e] = f; }, click: function () { on.change(); } }; } };
+        var finish; cc._uploadImg = function () { calls.push(['img']); return new Promise(function (r) { finish = r; }); };
+        cc._uploadFile = function () { calls.push(['file']); };
+        """)
+        _ = run(h, "window.__zaloCompose.sendMedia('2')")
+        h.pump(steps: 118, step: 1000)
+        #expect(json(h, "__results.r === undefined") == "true")
+        h.pump(steps: 4, step: 1000)
+        #expect(json(h, "__results.r.status") == "\"pending\"")
+        h.pump(steps: 4, step: 1000)
+        h.ctx.evaluateScript("toastObj._createDom('Khác')")
+        #expect(json(h, "posted") == "[]" && json(h, "shown") == "[\"Khác\"]")
+        h.ctx.evaluateScript("finish()")
+        h.pump(steps: 4, step: 1000)
+        #expect(json(h, "calls") == "[[\"img\"]]" && h.failures.isEmpty)
+        _ = run(h, "window.__zaloCompose.sendFiles('3')")
+        #expect(json(h, "__results.r.status") == "\"done\"" && json(h, "calls.length") == "2")
+    }
+
     @Test func myCardPayloadAndOfficialPrompts() {
         let h = harness()
         _ = run(h, "window.__zaloCompose.sendMyCard('2', true)")

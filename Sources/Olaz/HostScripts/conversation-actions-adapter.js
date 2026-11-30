@@ -354,6 +354,8 @@
   };
 
   const api = {
+    // Whether the current account's hidden chats are known (zcloud-adapter.js lists by conversation only then).
+    hiddenKnown() { return hiddenLoaded(); },
     // After a Swift-side reset: post the current state again even though it did not change on this page.
     republish() { lastKey = ''; publish(); },
 

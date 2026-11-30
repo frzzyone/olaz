@@ -417,8 +417,9 @@ import JavaScriptCore
         ctx.evaluateScript("__pump(1000); window.__zaloConvActions.republish();")
         #expect(posts(ctx) == 0)
         #expect(ctx.evaluateScript("fetchAsked")!.toInt32() == 1)
+        #expect(ctx.evaluateScript("window.__zaloConvActions.hiddenKnown()")!.toBool() == false)
         ctx.evaluateScript("manager._handleSucess({}); __pump(1000);")
-        #expect(posts(ctx) == 1)
+        #expect(posts(ctx) == 1 && ctx.evaluateScript("window.__zaloConvActions.hiddenKnown()")!.toBool())
     }
 
     @Test func noAccountMeansNothingIsKnown() {
@@ -519,5 +520,37 @@ import JavaScriptCore
     @Test func newlyHiddenChatsLoseTheirBanners() {
         #expect(NotificationPolicy.newlyHidden(old: ["a"], new: ["a", "b", "g1"]) == ["b", "g1"])
         #expect(NotificationPolicy.newlyHidden(old: ["a"], new: []).isEmpty)
+    }
+}
+
+/// zCloud lists media by conversation: it too must wait for the account's hidden chats.
+@Suite struct CloudHiddenChatTests {
+    @Test func nothingIsListedUntilTheHiddenChatsAreKnown() {
+        let h = ScriptHarness(prelude: """
+        var webkit = { messageHandlers: { zstate: { postMessage: function () {} }, zlog: { postMessage: function () {} } } };
+        var one = function () { var c = function () {}; c.getInstance = function () { return new c(); };
+          Array.prototype.forEach.call(arguments, function (m) { c.prototype[m] = async function () { asked++; return []; }; }); return c; };
+        var asked = 0, dec = function () {}; dec.instance = function () { return { decryptCloudInfo: function () {} }; };
+        var hidden = { enableHiddenChat: function () { return true; }, isThreadHidden: function () { return false; }, getUidsHiddenChat: function () { return []; } };
+        var mods = { qwfD: { a: one('usage', 'getCloudUsageByConversation') }, '/1VS': { CloudService: one('filterAndSort', 'downloadWithMultiSrc', 'getCloudItem') },
+          t9fU: { CloudConfigv2: one('isPaidUser', 'isFreev2') }, tP1L: { a: { getCloudSettings: function () {}, getUsageZCloudV2: function () {} } }, Ivja: { a: dec },
+          xn9U: { a: one('getFullPackageName', 'getInfo') }, bWos: { a: { getzCloudCachePath: function () {}, getConversationIdFromCloudItem: function () {} } },
+          FDxV: { a: function () { return 'Download by cloud item'; }, b: function () {} }, u4F8: { zCloudPlans: {}, CLOUD_EVENT_TYPES: {} },
+          '1pet': { MSG_PHOTO: 1, MSG_VIDEO: 2, MSG_FILE: 3, MSG_VOICE: 4 }, EFQ6: { a: hidden } };
+        window.__zaloRequire = { c: {} };
+        Object.keys(mods).forEach(function (k) { window.__zaloRequire.c[k] = { exports: mods[k] }; });
+        window.__zaloStore = { getState: function () { return { user: { userId: 'u' } }; } };
+        window.__zaloEachExport = function () {}; window.__zaloDI = function () { return []; };
+        """)
+        h.load("zcloud-adapter.js")
+        h.ctx.evaluateScript("__now += 1000")
+        let listed = { h.run("l", "window.__zaloCloud.list({})", steps: 3, step: 10) }
+        for setup in ["", "window.__zaloConvActions = {}", "window.__zaloConvActions = { hiddenKnown: function () { return false; } }"] {
+            h.ctx.evaluateScript(setup)
+            #expect((listed()?["error"] as? String ?? "").contains("trò chuyện ẩn"), "\(setup)")
+        }
+        #expect(h.number("asked") == 0)
+        h.ctx.evaluateScript("window.__zaloConvActions = { hiddenKnown: function () { return true; } }")
+        #expect(listed()?["error"] == nil && h.number("asked") == 1 && h.failures.isEmpty)
     }
 }

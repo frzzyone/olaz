@@ -213,11 +213,13 @@
     try { params.onClose && params.onClose(); } catch {}
     return true;
   };
+  // An official call that never answers must not keep the scope, and with it every later toast and confirm of the page.
+  const SCOPE_MS = 120000;
   const withScope = async (convId, work) => {
     hook();
     const mine = { convId: String(convId), running: true, until: 0 };
     scopes.add(mine);
-    try { return await work(); } catch (e) { diag('action ' + scrubErr(e)); return { status: 'error' }; }
+    try { return await Promise.race([work(), sleep(SCOPE_MS).then(() => ({ status: 'pending', text: PENDING_TEXT }))]); } catch (e) { diag('action ' + scrubErr(e)); return { status: 'error' }; }
     finally { mine.running = false; mine.until = Date.now() + 2500; core.refresh(); }
   };
 
