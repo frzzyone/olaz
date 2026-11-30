@@ -63,6 +63,8 @@ final class OfficialClientHost: NSObject {
     private var finishedPicks: Set<UUID> = []
     enum PageEvent {
         case startedLoading
+        /// The previous page is gone: another one has committed, or its process died.
+        case ended
         case finishedLoading(Page)
         case failed(Error)
     }
@@ -289,6 +291,7 @@ extension OfficialClientHost: WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         network.closeAllSockets() // the previous page's: this one's scripts have not run yet
+        onPageEvent?(.ended)
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -330,7 +333,7 @@ extension OfficialClientHost: WKNavigationDelegate {
         hostLog.error("web content process terminated — reloading")
         network.closeAllSockets()
         // Whatever the dead page held (a schema migration others wait for) ends now, also if the reload never navigates.
-        onPageEvent?(.startedLoading)
+        onPageEvent?(.ended)
         webView.reload()
     }
 }

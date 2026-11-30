@@ -38,7 +38,7 @@ struct FixSetSeamTests {
         let harness = try HostHarness(files: Self.page) { sqlite.install(on: $0) }
         defer { harness.host.shutdown() }
         mainProcess.host = harness.host
-        harness.host.onPageEvent = { if case .startedLoading = $0 { mainProcess.pageDidStartLoading() } }
+        harness.host.onPageEvent = { if case .ended = $0 { mainProcess.pageDidEnd() } }
         _ = try await harness.load(expecting: ["main"])
         let opened = await harness.host.evaluate("return await window.__zaloBridge.callAsync('$znode.sqliteHost.open', ['m', 5, false])") as? [String: Any]
         #expect(opened?["migrate"] as? Bool == true)
@@ -46,7 +46,7 @@ struct FixSetSeamTests {
         try await Task.sleep(for: .milliseconds(200))
         // No suspension from here on: a navigation could not have started yet.
         var ended = false
-        harness.host.onPageEvent = { if case .startedLoading = $0 { ended = true; mainProcess.pageDidStartLoading() } }
+        harness.host.onPageEvent = { if case .ended = $0 { ended = true; mainProcess.pageDidEnd() } }
         harness.host.webViewWebContentProcessDidTerminate(harness.host.webView)
         harness.host.webView.stopLoading()
         #expect(ended)

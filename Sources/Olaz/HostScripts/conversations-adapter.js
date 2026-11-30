@@ -26,6 +26,8 @@
   if (!/index\.html$/.test(location.pathname)) return;
   if (window.__zaloConversations) return;
   const post = (state) => { try { window.webkit.messageHandlers.zstate.postMessage(state); } catch {} };
+  // What a diagnostic line may say about an error: a code or a name, never its text (the lines are written to disk).
+  const errName = (e) => { const v = String(e && typeof e === 'object' ? (e.error_code ?? e.code ?? e.name) : e); return /^[\w.:-]{1,40}$/.test(v) ? v.replace(/\d{6,}/g, '<id>') : 'error'; };
   const diag = (s) => { try { window.webkit.messageHandlers.zlog.postMessage('[conversations] ' + s); } catch {} };
   const safe = (fn, d) => { try { const v = fn(); return v === undefined ? d : v; } catch { return d; } };
   const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
@@ -119,7 +121,7 @@
   const publish = (force) => {
     if (!resolve()) return;
     let snap;
-    try { snap = snapshot(); } catch (e) { diag('snapshot failed: ' + e); return; }
+    try { snap = snapshot(); } catch (e) { diag('snapshot failed: ' + errName(e)); return; }
     const key = JSON.stringify(snap);
     if (!force && key === lastKey) return;
     lastKey = key;
@@ -154,7 +156,7 @@
         if (c.typeFilter !== t) c.onTypeFilterChange(t);
         const same = ids.length === c.labelFilters.length && ids.every((x, i) => x === String(c.labelFilters[i]));
         if (!same) c.onLabelFilterChange(ids);
-      } catch (e) { diag('setFilter failed: ' + e); }
+      } catch (e) { diag('setFilter failed: ' + errName(e)); }
       publish(true);
     },
 

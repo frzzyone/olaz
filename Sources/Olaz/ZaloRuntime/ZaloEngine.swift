@@ -341,7 +341,7 @@ final class ZaloEngine {
 
     // MARK: Events from the runtime
 
-    private func handle(_ event: ZaloMainProcess.Event) {
+    func handle(_ event: ZaloMainProcess.Event) {
         EngineLog.shared.write("main-process \(event)")
         switch event {
         case .loginSucceeded:
@@ -357,6 +357,12 @@ final class ZaloEngine {
         }
     }
 
+    func adopt(host: OfficialClientHost, mainProcess: ZaloMainProcess) {
+        self.host = host
+        self.mainProcess = mainProcess
+        host.onPageEvent = { [weak self] event in self?.handle(event) }
+    }
+
     private func handle(_ event: OfficialClientHost.PageEvent) {
         switch event {
         case .failed(let error): EngineLog.shared.write("page failed: \(EngineLog.describe(error))") // its description holds the URL
@@ -365,6 +371,8 @@ final class ZaloEngine {
         switch event {
         case .startedLoading:
             mainProcess?.pageDidStartLoading()
+        case .ended:
+            mainProcess?.pageDidEnd()
             // The page that asked is gone: its confirms can no longer be answered.
             dropComposerConfirms()
         case .finishedLoading(let page):
@@ -381,6 +389,8 @@ final class ZaloEngine {
 
     func handle(state: [String: Any]) {
         EngineLog.shared.write("state page=\(state["page"] ?? "-") event=\(state["event"] ?? "-") keys=\(state.keys.sorted())")
+        // After a sign-out the account's page lives on until the login page commits: nothing of it may come back.
+        if state["page"] as? String == "main", case .login = phase { return }
         switch state["page"] as? String {
         case "login":
             guard case .login(var login) = phase else { return }

@@ -42,6 +42,8 @@
     if (window.__zaloCloudTestName && typeof window.__zaloCloudTestSink === 'function') { window.__zaloCloudTestSink(zcloud); return; }
     try { window.webkit.messageHandlers.zstate.postMessage({ page: 'main', zcloud }); } catch {}
   };
+  // What a diagnostic line may say about an error: a code or a name, never its text (the lines are written to disk).
+  const errName = (e) => { const v = String(e && typeof e === 'object' ? (e.error_code ?? e.code ?? e.name) : e); return /^[\w.:-]{1,40}$/.test(v) ? v.replace(/\d{6,}/g, '<id>') : 'error'; };
   const diag = (s) => { try { window.webkit.messageHandlers.zlog.postMessage('[zcloud] ' + s); } catch {} };
   const safe = (fn, d) => { try { const v = fn(); return v === undefined ? d : v; } catch { return d; } };
   const str = (v) => (typeof v === 'string' ? v : '');
@@ -136,7 +138,7 @@
       if (S.friendsIO) {
         Promise.all([S.friendsIO.getFriendManagerModule(), S.friendsIO.getGroupManagerModule()]).then(([f, g]) => {
           S.friends = f.default || f; S.groups = g.default || g;
-        }).catch((e) => { S.friendsIO = null; diag('friend/group modules: ' + errText(e)); });
+        }).catch((e) => { S.friendsIO = null; diag('friend/group modules: ' + errName(e)); });
       }
     }
   };
@@ -218,8 +220,8 @@
   const loadInfo = async (force) => {
     if (!force && info && Date.now() - infoAt < 600000) return;
     infoAt = Date.now();
-    try { info = await S.pkg.getInfo(); } catch (e) { diag('cloud info failed: ' + errText(e)); }
-    try { settingsApi = await S.api.getCloudSettings(); settingsAt = Date.now(); } catch (e) { diag('cloud-settings failed: ' + errText(e)); }
+    try { info = await S.pkg.getInfo(); } catch (e) { diag('cloud info failed: ' + errName(e)); }
+    try { settingsApi = await S.api.getCloudSettings(); settingsAt = Date.now(); } catch (e) { diag('cloud-settings failed: ' + errName(e)); }
   };
 
   let publishing = null;
@@ -265,7 +267,7 @@
         }
         emit('settings', settingsSnapshot());
         emit('loaded', true);
-      } catch (e) { diag('publish failed: ' + errText(e)); }
+      } catch (e) { diag('publish failed: ' + errName(e)); }
       finally { publishing = null; }
     })();
     return publishing;
@@ -305,7 +307,7 @@
     try {
       if (ei.decryptedData) d = JSON.parse(ei.decryptedData);
       else if (ei.data && S.dec) d = JSON.parse(await S.dec.decryptCloudInfo(ei.data, (ei.encryptInfo || {}).encryptKey));
-    } catch (e) { diag('decrypt meta failed: ' + errText(e)); }
+    } catch (e) { diag('decrypt meta failed: ' + errName(e)); }
     d = d || {};
     const m = { title: str(d.title) || str(d.name), ext: str(d.fileExt) || str(d.ext), duration: num(d.duration), width: num(d.width), height: num(d.height) };
     if (m.title || m.width || m.duration || m.ext) metas.set(raw.zKey, m);
@@ -343,7 +345,7 @@
       const rows = await Promise.all(page.map(rowOf));
       return { items: rows, hasMore: (raws || []).length >= limit + excluded.size };
     } catch (e) {
-      diag('list failed: ' + errText(e));
+      diag('list failed: ' + errName(e));
       return { items: [], hasMore: false, error: errText(e) || 'Không đọc được dữ liệu zCloud' };
     }
   };
@@ -405,7 +407,7 @@
     // A video thumbnail comes from the video itself (the official tool downloads it too): only for small ones.
     if (size > THUMB_MAX[kind]) return { state: 'unsupported', reason: 'tooLarge', kind };
     try { return { state: 'ok', kind, path: await ensureFile(raw, 'thumb') }; }
-    catch (e) { diag('thumb ' + kind + ' failed: ' + errText(e).slice(0, 80)); return failure(e); }
+    catch (e) { diag('thumb ' + kind + ' failed: ' + errName(e)); return failure(e); }
   };
   const fetchFull = async (key) => {
     if (!resolve()) return { state: 'unavailable', reason: 'not-ready' };
@@ -415,7 +417,7 @@
       const path = await ensureFile(raw, 'open');
       const row = await rowOf(raw);
       return { state: 'ok', path, kind: row.kind, title: row.title, ext: row.ext, size: row.size, date: row.date, duration: row.duration };
-    } catch (e) { diag('fetch failed: ' + errText(e).slice(0, 80)); return failure(e); }
+    } catch (e) { diag('fetch failed: ' + errName(e)); return failure(e); }
   };
 
   // ---- write actions (never called by the adapter itself; each runs only on explicit user confirmation) ----
@@ -461,7 +463,7 @@
     // The server echo of a delete: the local table no longer has the rows, stop hiding them.
     const removed = (keys) => { if (Array.isArray(keys)) keys.forEach((k0) => { const k = typeof k0 === 'string' ? k0 : k0 && k0.zKey; if (k) { excluded.delete(k); items.delete(k); metas.delete(k); } }); itemsChanged(); };
     const threadRemoved = () => { excluded.clear(); itemsChanged(); };
-    const on = (type, fn) => { try { S.cloud.addListener(type, fn); } catch (e) { diag('listener ' + type + ': ' + errText(e)); } };
+    const on = (type, fn) => { try { S.cloud.addListener(type, fn); } catch (e) { diag('listener ' + type + ': ' + errName(e)); } };
     for (const t of [E.USAGE_UPDATED, E.CHANGE_PLAN, E.FAMILY_INFO_UPDATED, E.UPDATE_CLOUD_KEY_STATUS, E.UPDATE_INFO]) on(t, refreshSoon);
     on(E.ADD_CLOUD_ITEMS, itemsChanged);
     on(E.REMOVE_CLOUD_ITEMS, removed);

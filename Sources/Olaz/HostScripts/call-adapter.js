@@ -53,6 +53,8 @@
   if (location.pathname.split('/').pop() !== 'index.html') return;
 
   const post = (call) => { try { window.webkit.messageHandlers.zstate.postMessage({ page: 'main', call }); } catch {} };
+  // What a diagnostic line may say about an error: a code or a name, never its text (the lines are written to disk).
+  const errName = (e) => { const v = String(e && typeof e === 'object' ? (e.error_code ?? e.code ?? e.name) : e); return /^[\w.:-]{1,40}$/.test(v) ? v.replace(/\d{6,}/g, '<id>') : 'error'; };
   const diag = (s) => { try { window.webkit.messageHandlers.zlog.postMessage('[call] ' + s); } catch {} };
   const safe = (fn, d) => { try { const v = fn(); return v === undefined ? d : v; } catch { return d; } };
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -338,7 +340,7 @@
     if (isGroup && !video) return 'unavailable';
     if (!isGroup && typeof cc.canMakeCallAgain === 'function' && !cc.canMakeCallAgain()) return 'unavailable';
     const pending = cc.makeCall(!!video);
-    if (pending && typeof pending.catch === 'function') pending.catch((e) => diag('makeCall failed: ' + String(e && e.name || e).slice(0, 60)));
+    if (pending && typeof pending.catch === 'function') pending.catch((e) => diag('makeCall failed: ' + errName(e)));
     return 'started';
   };
 
@@ -443,7 +445,7 @@
     const open = mgr.openModal, close = mgr.closeModal;
     mgr.openModal = function (opts) {
       if (opts && opts.name === 'GROUP_CALL') {
-        try { openPicker(opts); } catch (e) { diag('picker: ' + String(e && e.name || e).slice(0, 40)); }
+        try { openPicker(opts); } catch (e) { diag('picker: ' + errName(e)); }
         return undefined; // the renderer's own (invisible) modal is not opened
       }
       return open.apply(this, arguments);
@@ -478,7 +480,7 @@
         const top = Array.isArray(p.conv.topMember) ? p.conv.topMember : [];
         for (const m of top) { const uid = userIdOf(m); if (m && selected.includes(uid)) calleeIds.push({ userId: uid, avatar: m.avatar }); }
       }
-      try { h.sendAddUserResponse(p.conv.userId, calleeIds); } catch (e) { diag('addUser: ' + String(e && e.name || e).slice(0, 40)); return 'error'; }
+      try { h.sendAddUserResponse(p.conv.userId, calleeIds); } catch (e) { diag('addUser: ' + errName(e)); return 'error'; }
       return 'sent';
     }
     if (!safe(() => h.isSupport() && h.canUseIpcCall(), false)) return 'unsupported';
@@ -491,7 +493,7 @@
     const group = { id: String(a.userId).slice(1), name: a.displayName, avatar: a.avatar, maxUsers: p.data.maxUsers };
     try {
       h.makeCall(selected, !!p.data.isVideo, true, (e) => { if (typeof gen === 'function') gen(info, e); }, group);
-    } catch (e) { diag('group makeCall: ' + String(e && e.name || e).slice(0, 40)); return 'error'; }
+    } catch (e) { diag('group makeCall: ' + errName(e)); return 'error'; }
     return 'started';
   };
   const cancelPicker = (token) => {
@@ -506,7 +508,7 @@
   window.__zaloCall = {
     async pickerConfirm(token, ids) {
       let result = 'error';
-      try { result = await confirmPicker(String(token), ids); } catch (e) { diag('pickerConfirm: ' + String(e && e.name || e).slice(0, 60)); }
+      try { result = await confirmPicker(String(token), ids); } catch (e) { diag('pickerConfirm: ' + errName(e)); }
       diag('picker confirm → ' + result);
       setTimeout(() => publish(true), 300);
       return result;
@@ -515,7 +517,7 @@
     async start(uid, video, seq) {
       uid = String(uid);
       let result = 'error';
-      try { result = await startNow(uid, !!video); } catch (e) { diag('start: ' + String(e && e.name || e).slice(0, 60)); }
+      try { result = await startNow(uid, !!video); } catch (e) { diag('start: ' + errName(e)); }
       diag(`start ${video ? 'video' : 'audio'} → ${result}`);
       post({ kind: 'result', seq: seq || 0, video: !!video, result, group: uid.startsWith('g') });
       setTimeout(() => publish(true), 300);

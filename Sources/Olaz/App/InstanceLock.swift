@@ -17,9 +17,15 @@ enum InstanceLock {
         return !held
     }
 
+    /// Says so when the other copy cannot be brought forward (still quitting, or hung): a launch that does nothing looks broken.
     @MainActor static func activateOther() {
         let mine = ProcessInfo.processInfo.processIdentifier
-        NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "app.olaz.mac")
-            .first { $0.processIdentifier != mine }?.activate()
+        let other = NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "app.olaz.mac")
+            .first { $0.processIdentifier != mine && !$0.isTerminated }
+        if other?.activate() == true { return }
+        let alert = NSAlert()
+        alert.messageText = "\(AppBrand.name) đang chạy"
+        alert.informativeText = "Một bản khác đang mở hoặc đang thoát. Hãy đợi vài giây rồi mở lại."
+        alert.runModal()
     }
 }

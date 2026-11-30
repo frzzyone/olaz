@@ -62,14 +62,17 @@ final class SQLiteHost: @unchecked Sendable {
 
     let root: URL
     private let lock = NSLock()
-    /// Serialises opening (and deleting) database files; taken before `lock`, never the other way round.
-    private let connectLock = NSLock()
+    /// Serialise opening and deleting one database's file, each taken before `lock`, never the other way round. Per database:
+    /// a deletion waits for that database's running statement.
+    private var fileLocks: [String: NSLock] = [:]
     private var connections: [String: Connection] = [:]
     private var migrations: [String: Migration] = [:]
     /// Counts ended handshakes: a schema version read before one ended says nothing about the file now.
     private var migrationsEnded = 0
     /// Counts deletions per database: a page that opened an earlier one must open (and migrate) it again.
     private var deletions: [String: Int] = [:]
+    /// How often each page ended. A reloaded page has the same bridge, so the same owner: an `open` from before is told apart by this.
+    private var epochs: [ObjectIdentifier: Int] = [:]
 
     /// `root`: the directory that holds the database files (`<userData>/sqlite/_production`).
     init(root: URL) {
@@ -99,6 +102,7 @@ final class SQLiteHost: @unchecked Sendable {
     /// during that time waits and gets `migrate: false`.
     func open(_ fullname: String, requestedVersion: Int?, sessional: Bool, owner: ObjectIdentifier? = nil) async throws -> (userVersion: Int, migrate: Bool) {
         let name = sanitized(fullname)
+        let epoch = owner.map(epoch)
         while true {
             let ended = await waitForMigration(name)
             // After the wait: the connection from before it may have been closed meanwhile.
@@ -107,7 +111,9 @@ final class SQLiteHost: @unchecked Sendable {
             let requested = max(requestedVersion ?? current, 1)
             guard current != requested else { return (current, false) }
             // Another opener may have claimed the migration, or even finished it, while the version was read.
-            let claimed = lock.withLock {
+            let claimed = try lock.withLock {
+                // A page that has ended would never report `migrated`.
+                if let owner, epochs[owner] ?? 0 != epoch { throw ZaloBridge.BridgeError(message: "open: the page has ended") }
                 guard migrations[name] == nil, migrationsEnded == ended else { return false }
                 migrations[name] = Migration(owner: owner)
                 return true
@@ -153,10 +159,13 @@ final class SQLiteHost: @unchecked Sendable {
     /// will never come, so its handshakes end here and a waiting opener takes them over.
     func pageEnded(_ owner: ObjectIdentifier) {
         let waiters: [CheckedContinuation<Int?, Never>] = lock.withLock {
-            migrations.filter { $0.value.owner == owner }.keys.flatMap { endMigrationLocked($0) }
+            epochs[owner, default: 0] += 1
+            return migrations.filter { $0.value.owner == owner }.keys.flatMap { endMigrationLocked($0) }
         }
         waiters.forEach { $0.resume(returning: nil) }
     }
+
+    private func epoch(_ owner: ObjectIdentifier) -> Int { lock.withLock { epochs[owner] ?? 0 } }
 
     func close(_ fullname: String) async {
         let name = sanitized(fullname)
@@ -184,9 +193,12 @@ final class SQLiteHost: @unchecked Sendable {
         let url = fileURL(fullname)
         // Nothing may open the file between the close and the unlink: that connection would keep writing to a file
         // without a name, lost at the next launch.
-        connectLock.withLock {
-            lock.withLock { deletions[name, default: 0] += 1 }
-            if let connection = lock.withLock({ connections.removeValue(forKey: name) }) {
+        fileLock(name).withLock {
+            let open = lock.withLock {
+                deletions[name, default: 0] += 1
+                return connections.removeValue(forKey: name)
+            }
+            if let connection = open {
                 connection.queue.sync {
                     connection.closed = true
                     sqlite3_close_v2(connection.db)
@@ -220,6 +232,15 @@ final class SQLiteHost: @unchecked Sendable {
         return keys
     }
 
+    private func fileLock(_ name: String) -> NSLock {
+        lock.withLock {
+            if let existing = fileLocks[name] { return existing }
+            let created = NSLock()
+            fileLocks[name] = created
+            return created
+        }
+    }
+
     private func connect(_ name: String, sessional: Bool) throws -> Connection {
         if let existing = lock.withLock({ connections[name] }) {
             lock.withLock { existing.sessional = existing.sessional || sessional }
@@ -227,8 +248,9 @@ final class SQLiteHost: @unchecked Sendable {
         }
         // One handle at a time creates the file and switches it to WAL: two doing it at once fail with SQLITE_BUSY
         // (the busy handler is not consulted for that deadlock).
-        connectLock.lock()
-        defer { connectLock.unlock() }
+        let fileLock = fileLock(name)
+        fileLock.lock()
+        defer { fileLock.unlock() }
         if let raced = lock.withLock({ connections[name] }) {
             lock.withLock { raced.sessional = raced.sessional || sessional }
             return raced

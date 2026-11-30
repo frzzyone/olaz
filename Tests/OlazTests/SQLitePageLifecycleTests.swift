@@ -25,7 +25,7 @@ struct SQLitePageLifecycleTests {
         let sqlite = try #require(mainProcess.sqlite)
         let harness = try HostHarness(files: ["index.html": "<html><body><script>window.seen={main:{}}</script></body></html>"]) { sqlite.install(on: $0) }
         mainProcess.host = harness.host
-        harness.host.onPageEvent = { if case .startedLoading = $0 { mainProcess.pageDidStartLoading() } } // as ZaloEngine does
+        harness.host.onPageEvent = { if case .ended = $0 { mainProcess.pageDidEnd() } } // as ZaloEngine does
 
         _ = try await harness.load(expecting: ["main"])
         #expect(await evaluate(Self.open, on: harness.host, within: 5)?["migrate"] as? Bool == true)

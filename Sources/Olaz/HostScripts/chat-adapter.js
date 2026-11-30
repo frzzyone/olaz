@@ -121,7 +121,8 @@
     if (!key) return null;
     return { type: String(t), key, emoji: KNOWN_EMOJI.get(String(t)) || EMOJI_BY_CODE.get(key) || key, image: iconImage(key) };
   };
-  const scrubErr = (e) => String((e && (e.name + ':' + e.message)) || e).replace(/https?:\/\/\S+/g, '<url>').replace(/\d{5,}/g, '<id>').slice(0, 80);
+  // What a diagnostic line may say about an error: a code or a name, never its text (the lines are written to disk).
+  const scrubErr = (e) => { const v = String(e && typeof e === 'object' ? (e.error_code ?? e.code ?? e.name) : e); return /^[\w.:-]{1,40}$/.test(v) ? v.replace(/\d{6,}/g, '<id>') : 'error'; };
 
   // ---- services (resolved lazily from the official DI container / module cache) ----
   const S = { friends: null, groups: null, modulesLoading: false };
@@ -157,7 +158,7 @@
       Promise.all([S.io.getFriendManagerModule(), S.io.getGroupManagerModule()]).then(([f, g]) => {
         S.friends = f.default || f; S.groups = g.default || g;
         track.nameRetries = 0; remapAll();
-      }).catch((e) => { S.modulesLoading = false; diag('friend/group modules: ' + e); });
+      }).catch((e) => { S.modulesLoading = false; diag('friend/group modules: ' + scrubErr(e)); });
     }
     hookTyping();
     hookReactions();
@@ -883,7 +884,7 @@
         try { if (conId && result) post({ page: 'main', typing: { convId: String(conId), name: '' } }); } catch {}
         return result;
       };
-    } catch (e) { hookedTyping = false; diag('typing hook: ' + (e && e.message || e)); }
+    } catch (e) { hookedTyping = false; diag('typing hook: ' + scrubErr(e)); }
   };
 
   // ---- state publishing ----
@@ -1232,7 +1233,7 @@
       return done('unavailable', { reason: 'no-path' });
     } catch (e) {
       const cls = mediaFailureClass(e);
-      diag('resolveMedia video failed: ' + cls + ' ' + String((e && (e.name + ':' + e.message)) || e).replace(/https?:\/\/\S+/g, '<url>').slice(0, 80));
+      diag('resolveMedia video failed: ' + cls + ' ' + scrubErr(e));
       return done('unavailable', { reason: cls });
     }
   };
@@ -1255,7 +1256,7 @@
       } else {
         cands = loc.d([loc.b.ThumbUrl], msg);
       }
-    } catch (e) { diag('resolveMedia candidates: ' + (e && e.message || e)); }
+    } catch (e) { diag('resolveMedia candidates: ' + scrubErr(e)); }
     cands = cands.filter((c) => c && c.url);
     if (!cands.length) return done('unavailable', { reason: 'no-source' });
     // 1. A copy the official client already stored.
@@ -1271,7 +1272,7 @@
         await mods.loadPC({ url: c.url, localPath: c.localPath, msgId: msg.msgId, mediaId, sendDttm: msg.sendDttm, timeout: 25000 });
         // `loadPC` resolves only after the official downloader reported the file saved at `localPath`.
         return done('ok', { path: c.localPath, source: 'download', quality: c.type });
-      } catch (e) { classes.push(mediaFailureClass(e)); diag('resolveMedia candidate ' + c.type + ' failed: ' + String((e && (e.name + ':' + e.message)) || e).replace(/https?:\/\/\S+/g, '<url>').slice(0, 80)); }
+      } catch (e) { classes.push(mediaFailureClass(e)); diag('resolveMedia candidate ' + c.type + ' failed: ' + scrubErr(e)); }
     }
     const gone = classes.every((k) => k === 'http-404' || k === 'http-410' || k === 'dns');
     const old = safe(() => (mods.expired ? !!mods.expired(msg.sendDttm, msg.toUid || convId) : false), false);
@@ -1287,7 +1288,7 @@
       resolveMediaNow(convId, msgId, kind),
       // A whole video downloads (and decrypts) before it plays.
       sleep(kind === 'video' ? 600000 : 60000).then(() => ({ state: 'unavailable', reason: 'timeout' })),
-    ]).catch((e) => { diag('resolveMedia ' + (e && e.message || e)); return { state: 'unavailable', reason: 'error' }; })
+    ]).catch((e) => { diag('resolveMedia ' + scrubErr(e)); return { state: 'unavailable', reason: 'error' }; })
       .finally(() => { mediaFlights.delete(key); });
     mediaFlights.set(key, flight);
     return flight;
@@ -1320,7 +1321,7 @@
         if (stale()) { deactivate(convId); return; }
         // The chat view marks its loader active so the official in-memory message cache follows the conversation.
         safe(() => S.loader.cacheMessageLoader.get(convId).active(), null);
-      } catch (e) { diag('open ' + (e && e.message || e)); }
+      } catch (e) { diag('open ' + scrubErr(e)); }
       if (!stale()) { openingId = null; remapAll(); }
     },
     async close(convId) {
@@ -1328,7 +1329,7 @@
       if (track.id === convId || openingId === convId) { openSeq++; openingId = null; }
       if (track.id === convId) track.id = null;
       deactivate(convId);
-      try { if (S.opener) await S.opener.closeConversation(convId); } catch (e) { diag('close ' + (e && e.message || e)); }
+      try { if (S.opener) await S.opener.closeConversation(convId); } catch (e) { diag('close ' + scrubErr(e)); }
     },
     async loadMore(convId) {
       convId = String(convId);
@@ -1345,7 +1346,7 @@
       try {
         const res = await cc._loadMoreMessages();
         if (Array.isArray(res)) loaded = res.length;
-      } catch (e) { diag('loadMore ' + (e && e.message || e)); }
+      } catch (e) { diag('loadMore ' + scrubErr(e)); }
       await waitFor(() => !loading(), 15000);
       await sleep(100);
       if (track.id !== convId) return;
@@ -1380,7 +1381,7 @@
           const isAll = !!x.isMentionAll || String(x.id) === '-1';
           return { id: String(x.id), name: isAll ? 'All' : (str(x.dName) || nameOf(String(x.id))), avatar: isAll ? '' : (avatarOf(String(x.id)) || str(x.avatar)), isAll };
         });
-      } catch (e) { diag('mentionCandidates ' + (e && e.message || e)); return []; }
+      } catch (e) { diag('mentionCandidates ' + scrubErr(e)); return []; }
     },
     // Who reacted to a message ("Biểu cảm" popup): the official reacted list (`{uid:{rType:count}}`) with the
     // popup's own tab / row ordering. Unknown profiles are fetched like module "7itQ" `b(uids)` does
@@ -1447,7 +1448,7 @@
       await waitFor(() => controller() && controller().convId === convId, 3000);
       const cc = controller();
       if (!cc || cc.convId !== convId) return;
-      try { await cc.readMessageOfConv(convId); } catch (e) { diag('markRead ' + (e && e.message || e)); }
+      try { await cc.readMessageOfConv(convId); } catch (e) { diag('markRead ' + scrubErr(e)); }
     },
     async react(convId, msgId, emoji) {
       convId = String(convId);
@@ -1461,7 +1462,7 @@
         S.reactSender.sendReaction(convId, reaction, clientId, target);
         const rec = S.reactCache.generateReactMsg(convId, reaction, clientId, target);
         S.reactCache.onReceiveReactions({ [rec.rMsgId]: rec }, () => {}, 'msg.sendReaction');
-      } catch (e) { diag('react ' + (e && e.message || e)); }
+      } catch (e) { diag('react ' + scrubErr(e)); }
       reactionFetched.delete(String(target.msgId));
       setTimeout(() => { fetchReactions([String(target.msgId)]); }, 500);
     },

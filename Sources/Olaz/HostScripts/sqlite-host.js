@@ -27,7 +27,7 @@
   const spec = window.__zaloBridgeSpec || {};
   if (!spec.values || spec.values['$znode.sqliteHostEnabled'] !== true) return;
   const diag = (s) => { try { window.webkit.messageHandlers.zlog.postMessage('[sqlite-host] ' + s); } catch {} };
-  const scrub = (e) => String((e && (e.name + ': ' + e.message)) || e).replace(/\d{6,}/g, '<id>').slice(0, 200);
+  const errorName = (e) => { const m = /SQLITE_[A-Z_]+(:\d+)?/.exec(String((e && e.message) || e)); return m ? m[0] : 'error'; };
 
   const HOST = 'utility-process-sqlite';
   const MSG_ID = 'zmsg-port-msg-id';
@@ -74,7 +74,7 @@
   const invokes = new Map(); // host → renderer requests in flight: id → {resolve, reject}
   const respond = (channel, id, meta, error, result) => {
     const message = { [MSG_ID]: id, type: RESPONSE, error, result, meta: Object.assign({}, meta || {}, { handledDttm: Date.now() }) };
-    try { channel.port.postMessage(message); } catch (e) { diag('respond failed: ' + scrub(e)); }
+    try { channel.port.postMessage(message); } catch (e) { diag('respond failed: ' + errorName(e)); }
   };
   const invokeRenderer = (channel, data) => new Promise((resolve, reject) => {
     const id = 'sqlite-host-' + (++invokeSeq);
@@ -133,13 +133,13 @@
     db.ready = db.opened.then(async (info) => {
       if (!info || !info.migrate) return;
       // The official host asks the requesting script to upgrade the schema and waits for it.
-      try {
-        await withTimeout(invokeRenderer(channel, { typeID: 'NEED-SCHEMA-MIGRATION', data: { fullname, currentVersion: Number(info.userVersion) || 0 } }), MIGRATION_TIMEOUT_MS, 'schema migration of ' + fullname);
-      } finally {
-        await native('migrated', [fullname]).catch(() => {});
-      }
+      // The timeout only ends this page's wait. The migration itself is over when the renderer says so (or the page ends):
+      // releasing it earlier would start a second one beside it.
+      const migration = invokeRenderer(channel, { typeID: 'NEED-SCHEMA-MIGRATION', data: { fullname, currentVersion: Number(info.userVersion) || 0 } })
+        .finally(() => native('migrated', [fullname]).catch(() => {}));
+      await withTimeout(migration, MIGRATION_TIMEOUT_MS, 'schema migration');
     });
-    db.ready.catch((e) => { diag('open ' + fullname + ' failed: ' + scrub(e)); if (dbs.get(fullname) === db) dbs.delete(fullname); });
+    db.ready.catch((e) => { diag('open failed: ' + errorName(e)); if (dbs.get(fullname) === db) dbs.delete(fullname); });
     dbs.set(fullname, db);
     return db;
   };

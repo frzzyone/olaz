@@ -146,14 +146,8 @@ final class SharedWorkerRouter {
         bridge.handle("shared-worker-resp") { [weak self] args in
             guard let self, let message = args.dict(0), let key = message["id"].map({ "\($0)" }),
                   let entry = self.pending.removeValue(forKey: key) else { return nil }
-            let errorText = message["error"].map { error -> String in
-                let wrapped: [String: Any] = ["e": error]
-                if JSONSerialization.isValidJSONObject(wrapped), let data = try? JSONSerialization.data(withJSONObject: wrapped) {
-                    return String(decoding: data, as: UTF8.self)
-                }
-                return String(describing: error)
-            } ?? ""
-            self.trace?("resp \(entry.type) id=\(key) \(message["error"] == nil ? "ok" : "error " + errorText.prefix(200))")
+            // (The error itself may hold message text.)
+            self.trace?("resp \(entry.type) id=\(key) \(message["error"] == nil ? "ok" : "error")")
             self.respond(entry, result: message["result"], error: message["error"])
             return nil
         }

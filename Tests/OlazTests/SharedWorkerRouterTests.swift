@@ -67,7 +67,7 @@ import Testing
         process.sharedWorker.registerWorker(worker)
         try await run("UI", handledBy: harness.host.bridge, from: worker)
         #expect(process.sharedWorker.pendingCount == 1)
-        process.pageDidStartLoading()
+        process.pageDidEnd()
         #expect(process.sharedWorker.pendingCount == 0)
     }
 }

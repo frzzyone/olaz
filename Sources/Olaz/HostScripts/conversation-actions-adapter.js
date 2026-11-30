@@ -40,6 +40,8 @@
   if (!/index\.html$/.test(location.pathname)) return;
   if (window.__zaloConvActions) return;
   const post = (state) => { try { window.webkit.messageHandlers.zstate.postMessage(state); } catch {} };
+  // What a diagnostic line may say about an error: a code or a name, never its text (the lines are written to disk).
+  const errName = (e) => { const v = String(e && typeof e === 'object' ? (e.error_code ?? e.code ?? e.name) : e); return /^[\w.:-]{1,40}$/.test(v) ? v.replace(/\d{6,}/g, '<id>') : 'error'; };
   const diag = (s) => { try { window.webkit.messageHandlers.zlog.postMessage('[convactions] ' + s); } catch {} };
   const safe = (fn, d) => { try { const v = fn(); return v === undefined ? d : v; } catch { return d; } };
   const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
@@ -250,7 +252,7 @@
     let snap;
     try { snap = ready() ? snapshot() : { epoch: EPOCH, hidden: hiddenSnapshot() }; }
     catch (e) {
-      diag('snapshot failed: ' + e);
+      diag('snapshot failed: ' + errName(e));
       // A broken full snapshot must not leave the app waiting on the hidden state.
       try { snap = { epoch: EPOCH, hidden: hiddenSnapshot() }; } catch { return; }
     }
@@ -304,7 +306,7 @@
   const guarded = async (key, fn, opts = {}) => {
     if (inflight.has(key)) return { ok: false, busy: true, text: TEXT.busy };
     inflight.set(key, Date.now());
-    const work = Promise.resolve().then(fn).catch((e) => { diag(key.split('|')[0] + ' failed: ' + (e && e.message ? 'error' : typeof e)); return { ok: false, text: TEXT.generic }; });
+    const work = Promise.resolve().then(fn).catch((e) => { diag(key.split('|')[0] + ' failed: ' + errName(e)); return { ok: false, text: TEXT.generic }; });
     if (!opts.deadline) { try { return await work; } finally { inflight.delete(key); } }
     let timer;
     const first = await Promise.race([work, new Promise((r) => { timer = setTimeout(() => r(PENDING), opts.deadline); })]);

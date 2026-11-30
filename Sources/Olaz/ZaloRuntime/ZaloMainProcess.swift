@@ -170,10 +170,20 @@ final class ZaloMainProcess {
             log.write("sw-net \(status) \(method) \(url.host() ?? "")")
         }
         worker.network.socketTrace = { log.write("sw-" + $0) }
+        observe(worker: worker)
+        sharedWorker.trace = { log.write("sw-router " + $0) }
+        sharedWorker.registerWorker(worker.bridge)
+        workerHost = worker
+        worker.load(.sharedWorker, query: pageQuery(alreadyLogin: true))
+        startWorkerDevEvalIfEnabled()
+    }
+
+    func observe(worker: OfficialClientHost) {
+        let log = EngineLog.shared
         worker.onPageEvent = { [weak self, weak worker] event in
             if case .failed(let error) = event { log.write("sw-page failed: \(EngineLog.describe(error))") } else { log.write("sw-page \(event)") }
             // Also the reload after a WebContent crash: the page that was migrating is gone.
-            if case .startedLoading = event, let worker {
+            if case .ended = event, let worker {
                 self?.sqlite?.pageEnded(ObjectIdentifier(worker.bridge))
                 self?.sharedWorker.pageEnded(worker.bridge)
             }
@@ -182,11 +192,6 @@ final class ZaloMainProcess {
                 if let key = self?.viewerKey { worker.bridge.send("receive-viewerkey", [key]) }
             }
         }
-        sharedWorker.trace = { log.write("sw-router " + $0) }
-        sharedWorker.registerWorker(worker.bridge)
-        workerHost = worker
-        worker.load(.sharedWorker, query: pageQuery(alreadyLogin: true))
-        startWorkerDevEvalIfEnabled()
     }
 
     /// Dev aid (same switch as the main eval channel): runs `<data>/dev/worker-eval.js` in the
@@ -254,12 +259,14 @@ final class ZaloMainProcess {
 
     /// Navigation callbacks from the host (did-start-loading / did-finish-load).
     func pageDidStartLoading() {
-        // Navigation, logout, or the reload after a WebContent crash: a migration this page was running will never report back.
-        if let host {
-            sqlite?.pageEnded(ObjectIdentifier(host.bridge))
-            sharedWorker.pageEnded(host.bridge)
-        }
         host?.bridge.send("unload-zlog")
+    }
+
+    /// What the page was doing for, or had asked of, others will never be answered.
+    func pageDidEnd() {
+        guard let host else { return }
+        sqlite?.pageEnded(ObjectIdentifier(host.bridge))
+        sharedWorker.pageEnded(host.bridge)
     }
 
     func pageDidFinishLoading(_ page: OfficialClientHost.Page) {
