@@ -11,6 +11,8 @@ struct ChatView: View {
     @State private var draft = ""
     @State private var draftMentions: [Mention] = []
     @State private var replyTo: ChatMessage?
+    /// Where the text typed here is kept for the next visit: the box of the account this pane was opened for.
+    @State private var drafts: ConversationDrafts?
     @State private var focusTick = 0
     @State private var sendTick = 0
     @State private var notice: SendNotice?
@@ -120,9 +122,11 @@ struct ChatView: View {
         .messageActionPresenter(conversationId: id)
         .onAppear {
             focusTick += 1
+            restoreDraft()
             restoreFailedDraft()
             markReadIfNeeded(last: loaded?.last, newIncomingOnly: false)
         }
+        .onChange(of: ComposerDraft(text: draft, mentions: draftMentions, replyTo: replyTo)) { _, now in drafts?.keep(now, for: id) }
         .onChange(of: engine.failedDrafts.revision) { _, _ in restoreFailedDraft() }
         .onChange(of: loaded?.last?.id) { _, _ in markReadIfNeeded(last: engine.messages[id]?.last, newIncomingOnly: true) }
         .onChange(of: conversation.unread) { _, _ in markReadIfNeeded(last: engine.messages[id]?.last, newIncomingOnly: false) }
@@ -222,6 +226,14 @@ struct ChatView: View {
             engine.failedDrafts.stash(ComposerDraft(text: sentDraft, mentions: sentMentions, replyTo: sentReply), for: id,
                                       unconfirmed: outcome == .unconfirmed)
         }
+    }
+
+    private func restoreDraft() {
+        drafts = engine.failedDrafts.saved
+        guard draft.isEmpty, let kept = drafts?.draft(for: id) else { return }
+        draft = kept.text
+        draftMentions = kept.mentions
+        replyTo = kept.replyTo
     }
 
     /// Puts a failed draft back after whatever is in the composer now (typed meanwhile, or restored earlier);

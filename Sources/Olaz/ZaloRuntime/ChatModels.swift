@@ -76,10 +76,26 @@ struct ComposerDraft: Equatable {
     }
 }
 
+/// What is being typed, per conversation, kept while the account is signed in (in memory only). A class: keeping a keystroke must not
+/// invalidate everything that observes the store it belongs to, and a composer that outlives a logout keeps writing to the box it was
+/// opened with, never to the next account's.
+final class ConversationDrafts {
+    private var drafts: [String: ComposerDraft] = [:]
+
+    func draft(for id: String) -> ComposerDraft? { drafts[id] }
+
+    func keep(_ draft: ComposerDraft, for id: String) {
+        let blank = draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        drafts[id] = blank ? nil : draft
+    }
+}
+
 /// Drafts the official client did not take, per conversation. Owned by the engine (above `ChatView`, which is
 /// rebuilt per conversation) so a failure that arrives after switching away is not lost; the next composer shown
 /// for that conversation takes it back. Several failures merge in order.
-struct FailedDraftStore: Equatable {
+struct FailedDraftStore {
+    /// Text still being typed. Here because it ends with the account exactly when this store does.
+    let saved = ConversationDrafts()
     private var drafts: [String: ComposerDraft] = [:]
     /// Conversations whose held draft was stashed `silent` (the caller already told the user why): giving it back shows no notice of its own.
     private var silent: Set<String> = []

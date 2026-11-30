@@ -174,3 +174,101 @@ import SwiftUI
         #expect(ComposerOutcome(sent: 2, unconfirmed: 1, of: 3) == .pending(CardActionOutcome.noAnswerText))
     }
 }
+
+// MARK: - Drafts
+
+@Suite(.serialized) @MainActor struct ConversationDraftTests {
+    /// The real chat pane in an off-screen window, one conversation at a time as the shell shows them.
+    @MainActor @Observable final class Stage { var id: String? = "c1" }
+
+    private struct Pane: View {
+        let stage: Stage
+        var body: some View {
+            if let id = stage.id {
+                ChatView(conversation: .init(id: id, isGroup: true, name: id, avatar: nil, pinned: false, members: 2, unread: 0, preview: nil)).id(id)
+            }
+        }
+    }
+
+    @MainActor private final class Host {
+        let engine = ZaloEngine(), stage = Stage(), window: NSWindow
+        init() {
+            window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = NSHostingView(rootView: Pane(stage: stage).environment(engine).environment(ShellModel()))
+            settle()
+        }
+        func settle() { for _ in 0..<8 { window.contentView?.layoutSubtreeIfNeeded(); RunLoop.main.run(until: Date().addingTimeInterval(0.02)) } }
+        func show(_ id: String?) { stage.id = id; settle() }
+        var field: ComposerTextView.FieldTextView? {
+            func find(_ view: NSView) -> ComposerTextView.FieldTextView? {
+                (view as? ComposerTextView.FieldTextView) ?? view.subviews.lazy.compactMap(find).first
+            }
+            return window.contentView.flatMap(find)
+        }
+        func type(_ text: String) { field?.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0)); settle() }
+    }
+
+    @Test func draftsSurviveSwitching() throws {
+        let host = Host()
+        try #require(host.field != nil)
+        host.type("chào An")
+        host.show("c2")
+        #expect(host.field?.string == "")
+        host.type("khác")
+        host.show(nil)
+        host.show("c1")
+        #expect(host.field?.string == "chào An")
+        host.show("c2")
+        #expect(host.field?.string == "khác")
+        // Emptied: nothing comes back.
+        host.field?.selectAll(nil)
+        host.type("")
+        host.show("c1"); host.show("c2")
+        #expect(host.field?.string == "")
+    }
+
+    @Test func mentionsComeBackWithTheirText() throws {
+        let host = Host()
+        host.engine.failedDrafts.saved.keep(ComposerDraft(text: "chào @An nhé", mentions: [Mention(uid: "7", pos: 5, len: 3)]), for: "c2")
+        host.show("c2")
+        #expect(host.field?.string == "chào @An nhé")
+        try #require((host.field?.string ?? "").count == 12)
+        let token = host.field?.textStorage?.attribute(.zaloMention, at: 6, effectiveRange: nil) as? MentionToken
+        #expect(token?.uid == "7")
+    }
+
+    @Test func aSentTextDoesNotComeBack() throws {
+        let host = Host()
+        host.type("chào")
+        host.engine.failedDrafts.stash(ComposerDraft(text: "cũ"), for: "c1", silent: true)   // a failed send returns into the open composer (no alert: the window is off screen)
+        host.settle()
+        #expect(host.field?.string == "chào\ncũ")
+        host.show("c2"); host.show("c1")
+        #expect(host.field?.string == "chào\ncũ", "kept once, not appended again")
+    }
+
+    @Test func logoutForgetsEverythingAlsoWhatIsStillOnScreen() throws {
+        let host = Host()
+        host.type("bí mật")
+        host.show("c2")
+        host.type("đang gõ")
+        host.engine.resetDrafts()
+        // The pane of the previous account goes away only after the reset: what it holds must not be kept for the next one.
+        host.type(" thêm")
+        host.show(nil)
+        host.show("c1")
+        #expect(host.field?.string == "")
+        host.show("c2")
+        #expect(host.field?.string == "")
+    }
+
+    @Test func blankTextIsNotADraft() {
+        let drafts = ConversationDrafts()
+        drafts.keep(ComposerDraft(text: "  \n"), for: "c1")
+        drafts.keep(ComposerDraft(text: "a"), for: "c2")
+        #expect(drafts.draft(for: "c1") == nil && drafts.draft(for: "c2")?.text == "a")
+        drafts.keep(ComposerDraft(text: ""), for: "c2")
+        #expect(drafts.draft(for: "c2") == nil)
+    }
+}
