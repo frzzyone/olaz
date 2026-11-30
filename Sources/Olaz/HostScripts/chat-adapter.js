@@ -20,7 +20,7 @@
 //   realtime      Redux store subscription; incoming messages arrive through the official sync.
 //   typing        wraps the official typing manager's `addItemTyping`.
 //
-// Swift → JS : open(convId) close(convId) loadMore(convId) sendText(convId, text, quoteMsgId?, mentions?) → 'sent'|'not-open'|'not-ready'|'error'
+// Swift → JS : open(convId) close(convId) loadMore(convId) sendText(convId, text, quoteMsgId?, mentions?) → 'sent'|'unconfirmed'|'not-open'|'not-ready'|'error'
 //              markRead(convId) react(convId, msgId, emoji)
 //              resolveMedia(convId, msgId, 'photo'|'videoThumb'|'video') → Promise<{state:'ok', path, source, quality}
 //                | {state:'expired'} | {state:'unavailable', reason} | {state:'unsupported'}>
@@ -1035,34 +1035,71 @@
     return { cc, info, direct: cc.convId !== convId };
   };
 
-  const doSendText = async (convId, text, quoteMsgId, mentions) => {
+  const clearBanner = (cc) => safe(() => cc._quoteBannerData._clear(), null);
+  // `step` (see `serial`): once it is over nothing more is sent, and the quote banner may belong to a newer send.
+  const doSendText = async (convId, text, quoteMsgId, mentions, step) => {
     convId = String(convId);
     const box = await boxFor(convId, !!quoteMsgId);
     if (typeof box === 'string') return box;
+    if (step.over) return 'error';
     const { cc, info, direct } = box;
+    if (quoteMsgId && !direct) step.banner = cc;
     try {
       let quoted = false;
       if (quoteMsgId) {
         const target = findMessage(convId, quoteMsgId);
-        if (target) { await cc._replyMessage(target, false); quoted = true; }
-        else diag('send: quoted message not found');
+        if (target) {
+          // Again when an older send's quote landed meanwhile; the tick lets that send say so.
+          do { step.stale = false; await cc._replyMessage(target, false); } while (!step.over && (await sleep(0), step.stale));
+          quoted = true;
+        } else diag('send: quoted message not found');
       }
+      if (step.over) {
+        // Our quote opened too late: it is not the banner of whatever is being sent now.
+        if (!activeStep) clearBanner(cc); else activeStep.stale = true;
+        return 'error';
+      }
+      if (step.stale) clearBanner(cc);
       const list = isGroupId(convId) ? cleanMentions(mentions, String(text)) : [];
+      step.handed = true;
       await cc._processSendMessage(MSG.TEXT, String(text), list, quoted, true, info, true, null, null);
       await sleep(50);
     } catch (e) {
       diag('send failed: ' + scrubErr(e));
       return 'error';
     } finally {
-      if (quoteMsgId && !direct) safe(() => cc._quoteBannerData._clear(), null);
+      if (quoteMsgId && !direct && !step.over) clearBanner(cc);
       dirty = true; schedule();
     }
     return 'sent';
   };
   let sendChain = Promise.resolve();
-  // One send at a time through the controller (text, attachments, cards).
+  // One send at a time through the controller: they share its quote banner. A step that has not settled after STEP_MS is over: the next
+  // one starts, and it answers 'unconfirmed' when the official client already has the message, else 'error' (it stops where it is and
+  // sends nothing any more). One that waited longer than QUEUE_MS fails unsent rather than going out late. Nothing is ever sent again.
+  const STEP_MS = 60000, QUEUE_MS = 70000;
+  let activeStep = null;
   const serial = (fn) => {
-    const run = sendChain.then(fn);
+    const queued = Date.now();
+    const run = sendChain.then(() => new Promise((resolve, reject) => {
+      if (Date.now() - queued > QUEUE_MS) { diag('send: waited too long'); resolve('error'); return; }
+      const step = { over: false, handed: false, stale: false, banner: null };
+      activeStep = step;
+      const end = (settle) => (value) => {
+        if (step.over) return;
+        step.over = true;
+        activeStep = null;
+        clearTimeout(timer);
+        settle(value);
+      };
+      const timer = setTimeout(() => {
+        if (step.over) return;
+        diag('send: no answer');
+        if (step.banner) clearBanner(step.banner);
+        end(resolve)(step.handed ? 'unconfirmed' : 'error');
+      }, STEP_MS);
+      Promise.resolve(step).then(fn).then(end(resolve), end(reject));
+    }));
     sendChain = run.catch(() => {});
     return run;
   };
@@ -1323,7 +1360,7 @@
       dirty = true; schedule();
     },
     // Sends share the controller's quote banner: run them one at a time.
-    sendText(convId, text, quoteMsgId, mentions) { return serial(() => doSendText(convId, text, quoteMsgId, mentions)); },
+    sendText(convId, text, quoteMsgId, mentions) { return serial((step) => doSendText(convId, text, quoteMsgId, mentions, step)); },
     // Group members for the composer's @-popover, through the official suggestion engine.
     async mentionCandidates(convId, query, mentioned) {
       convId = String(convId);

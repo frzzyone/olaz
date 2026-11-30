@@ -23,11 +23,9 @@ extension ZaloEngine {
 
     /// `mentions` are offsets (UTF-16) into `text` as typed; they are re-based when the text is trimmed
     /// and dropped when they no longer point at their "@Name".
-    /// Returns false when the official client could not take the message (nothing was sent).
-    @discardableResult
-    func sendText(_ text: String, to id: String, quoting messageId: String? = nil, mentions: [Mention] = []) async -> Bool {
+    func sendTextOutcome(_ text: String, to id: String, quoting messageId: String? = nil, mentions: [Mention] = []) async -> SendTextOutcome {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return true }
+        guard !trimmed.isEmpty else { return .sent }
         let leading = text.utf16.prefix { unit in
             guard let scalar = Unicode.Scalar(unit) else { return false }
             return CharacterSet.whitespacesAndNewlines.contains(scalar)
@@ -41,12 +39,26 @@ extension ZaloEngine {
         }.sorted { ($0["pos"] as? Int ?? 0) < ($1["pos"] as? Int ?? 0) }
         let args = [id, trimmed, messageId ?? NSNull(), wire] as [Any]
         guard let data = try? JSONSerialization.data(withJSONObject: args, options: [.fragmentsAllowed]),
-              let json = String(data: data, encoding: .utf8) else { return false }
+              let json = String(data: data, encoding: .utf8), let host else { return .failed }
         let script = "const c = window.__zaloChat; if (!c || !c.sendText) return 'missing'; return await c.sendText(...\(json));"
-        let result = await host?.evaluate(script) as? String
-        if result != "sent" { EngineLog.shared.write("chat sendText → \(result ?? "nil")") }
-        return result == "sent"
+        // The adapter answers within its queue and step caps (chat-adapter.js `serial`, 130 s); past that the page itself hangs.
+        let answer = await raceTimeout(140) { JSBox(value: await host.evaluate(script)) }
+        let outcome = SendTextOutcome(answer: answer)
+        if outcome != .sent { EngineLog.shared.write("chat sendText → \(answer?.value as? String ?? "no answer")") }
+        return outcome
     }
+
+    /// For callers that only keep the text when it did not go out: an unconfirmed send counts as not sent, and the notice its text
+    /// comes back with says to check first.
+    @discardableResult
+    func sendText(_ text: String, to id: String) async -> Bool {
+        let outcome = await sendTextOutcome(text, to: id)
+        if outcome == .unconfirmed { failedDrafts.noteUnconfirmed(id) }
+        return outcome == .sent
+    }
+
+    /// Drops every unsent text of the account: what a send gave back and what is still being typed (logout).
+    func resetDrafts() { failedDrafts = FailedDraftStore() }
 
     /// Group members matching `query` (what follows the "@"), from the official suggestion engine:
     /// same filtering/ordering as Zalo PC, "Tất cả" first when the official rules allow mention-all.

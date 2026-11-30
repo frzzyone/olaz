@@ -20,7 +20,7 @@ struct ChatView: View {
     /// A loaded message to bring on screen (a pin of the pinned bar).
     @State private var jumpTarget: String?
 
-    private enum SendNotice { case restored, like }
+    private enum SendNotice { case restored, unconfirmed, like }
 
     private var id: String { conversation.id }
 
@@ -71,13 +71,23 @@ struct ChatView: View {
                 send: send,
                 sendLike: {
                     sendTick += 1
-                    Task { if await !engine.sendText("👍", to: id) { notice = .like } }
+                    Task {
+                        switch await engine.sendTextOutcome("👍", to: id) {
+                        case .sent: break
+                        case .failed: notice = .like
+                        case .unconfirmed: CardActionCenter.shared.show(CardActionOutcome.noAnswerText, in: id)
+                        }
+                    }
                 })
         }
-        .alert("Chưa gửi được tin nhắn", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
+        .alert(notice == .unconfirmed ? "Chưa xác nhận được tin nhắn" : "Chưa gửi được tin nhắn", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text(notice == .like ? "Không gửi được biểu tượng 👍. Hãy thử lại." : "Nội dung đã được trả lại vào ô soạn thảo. Hãy thử gửi lại.")
+            switch notice {
+            case .like: Text("Không gửi được biểu tượng 👍. Hãy thử lại.")
+            case .unconfirmed: Text("Zalo chưa phản hồi nên tin nhắn có thể đã được gửi. Nội dung được giữ trong ô soạn thảo, hãy kiểm tra lại cuộc trò chuyện trước khi gửi lại.")
+            case .restored, nil: Text("Nội dung đã được trả lại vào ô soạn thảo. Hãy thử gửi lại.")
+            }
         }
         .toolbar {
             // macOS 27 lays the detail column's toolbar items out from its leading edge, so the header (avatar, name, subtitle)
@@ -205,22 +215,24 @@ struct ChatView: View {
         sendTick += 1
         let (engine, id) = (engine, id)
         Task {
-            guard await !engine.sendText(sentDraft, to: id, quoting: sentReply?.id, mentions: sentMentions) else { return }
-            // Nothing was sent. The view may be gone by now (conversation switched): the engine keeps the text and the
+            let outcome = await engine.sendTextOutcome(sentDraft, to: id, quoting: sentReply?.id, mentions: sentMentions)
+            guard outcome != .sent else { return }
+            // Not sent, or not known to be. The view may be gone by now (conversation switched): the engine keeps the text and the
             // composer shown for this conversation takes it back (`restoreFailedDraft`).
-            engine.failedDrafts.stash(ComposerDraft(text: sentDraft, mentions: sentMentions, replyTo: sentReply), for: id)
+            engine.failedDrafts.stash(ComposerDraft(text: sentDraft, mentions: sentMentions, replyTo: sentReply), for: id,
+                                      unconfirmed: outcome == .unconfirmed)
         }
     }
 
     /// Puts a failed draft back after whatever is in the composer now (typed meanwhile, or restored earlier);
     /// a reply target chosen meanwhile wins.
     private func restoreFailedDraft() {
-        guard let (failed, showsNotice) = engine.failedDrafts.takeWithNotice(for: id) else { return }
+        guard let (failed, showsNotice, unconfirmed) = engine.failedDrafts.takeWithNotice(for: id) else { return }
         let merged = ComposerDraft(text: draft, mentions: draftMentions, replyTo: replyTo).appending(failed)
         draft = merged.text
         draftMentions = merged.mentions
         replyTo = merged.replyTo
-        if showsNotice { notice = .restored }
+        if showsNotice { notice = unconfirmed ? .unconfirmed : .restored }
     }
 }
 

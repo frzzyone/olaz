@@ -15,7 +15,7 @@ import AppKit
 //   {page:'main', typing:{convId, name}}
 //   {page:'main', transfer:TransferJSON|null}   // phone → PC message sync (transfer-adapter.js)
 // Swift → JS (`window.__zaloChat`):
-//   open(convId) · close(convId) · loadMore(convId) · sendText(convId, text, quoteMsgId?, mentions?) → Promise<'sent'|'not-open'|'not-ready'|'error'>
+//   open(convId) · close(convId) · loadMore(convId) · sendText(convId, text, quoteMsgId?, mentions?) → Promise<'sent'|'unconfirmed'|'not-open'|'not-ready'|'error'>
 //   mentionCandidates(convId, query, mentionedUids) → Promise<[{id, name, avatar, isAll}]>
 //   reactors(convId, msgId) → Promise<{tabs:[{type, key, emoji, image, total}],
 //                                      users:[{uid, name, avatar, isMe, total, icons:[{type, key, emoji, image, count}]}]} | null>
@@ -83,6 +83,8 @@ struct FailedDraftStore: Equatable {
     private var drafts: [String: ComposerDraft] = [:]
     /// Conversations whose held draft was stashed `silent` (the caller already told the user why): giving it back shows no notice of its own.
     private var silent: Set<String> = []
+    /// Conversations whose held draft (or a part of it) may have been sent: the notice must not invite a second send.
+    private var unconfirmed: Set<String> = []
     /// Bumps on every stash so views can react.
     private(set) var revision = 0
 
@@ -90,8 +92,12 @@ struct FailedDraftStore: Equatable {
 
     /// `silent`: the failure is reported elsewhere (a specific toast), so putting the text back needs no "not sent" notice. A silent stash
     /// merged with a normal one stays normal.
-    mutating func stash(_ draft: ComposerDraft, for id: String, silent isSilent: Bool = false) {
+    /// The next text stashed for `id` may have been sent: whoever stashes it only knows that it was not confirmed.
+    mutating func noteUnconfirmed(_ id: String) { unconfirmed.insert(id) }
+
+    mutating func stash(_ draft: ComposerDraft, for id: String, silent isSilent: Bool = false, unconfirmed isUnconfirmed: Bool = false) {
         guard !draft.text.isEmpty else { return }
+        if isUnconfirmed { noteUnconfirmed(id) }
         if drafts[id] == nil { if isSilent { silent.insert(id) } } else if !isSilent { silent.remove(id) }
         drafts[id] = drafts[id].map { $0.appending(draft) } ?? draft
         revision += 1
@@ -100,15 +106,33 @@ struct FailedDraftStore: Equatable {
     mutating func take(for id: String) -> ComposerDraft? { takeWithNotice(for: id)?.draft }
 
     /// The held draft and whether giving it back deserves the "not sent" notice.
-    mutating func takeWithNotice(for id: String) -> (draft: ComposerDraft, notice: Bool)? {
+    mutating func takeWithNotice(for id: String) -> (draft: ComposerDraft, notice: Bool, unconfirmed: Bool)? {
         let wasSilent = silent.remove(id) != nil
-        return drafts.removeValue(forKey: id).map { ($0, !wasSilent) }
+        return drafts.removeValue(forKey: id).map { ($0, !wasSilent, unconfirmed.remove(id) != nil) }
     }
 
     /// Everything held, leaving the store empty.
     mutating func drain() -> [(String, ComposerDraft)] {
-        defer { drafts = [:]; silent = [] }
+        defer { drafts = [:]; silent = []; unconfirmed = [] }
         return drafts.map { ($0.key, $0.value) }
+    }
+}
+
+/// What became of a text handed to the official client.
+enum SendTextOutcome: Equatable, Sendable {
+    case sent
+    /// Nothing was sent.
+    case failed
+    /// It may have been sent: no answer came, or the page went away. Never sent again by itself.
+    case unconfirmed
+
+    /// The adapter's answer; nil = none in time, a nil value = the page was reloaded or threw.
+    init(answer: JSBox?) {
+        switch answer?.value as? String {
+        case "sent": self = .sent
+        case "unconfirmed", nil: self = .unconfirmed
+        default: self = .failed
+        }
     }
 }
 
