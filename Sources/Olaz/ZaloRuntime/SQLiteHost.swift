@@ -55,6 +55,8 @@ final class SQLiteHost: @unchecked Sendable {
 
     let root: URL
     private let lock = NSLock()
+    /// Serialises opening (and deleting) database files; taken before `lock`, never the other way round.
+    private let connectLock = NSLock()
     private var connections: [String: Connection] = [:]
     private var migrations: [String: Migration] = [:]
 
@@ -166,6 +168,14 @@ final class SQLiteHost: @unchecked Sendable {
             lock.withLock { existing.sessional = existing.sessional || sessional }
             return existing
         }
+        // One handle at a time creates the file and switches it to WAL: two doing it at once fail with SQLITE_BUSY
+        // (the busy handler is not consulted for that deadlock).
+        connectLock.lock()
+        defer { connectLock.unlock() }
+        if let raced = lock.withLock({ connections[name] }) {
+            lock.withLock { raced.sessional = raced.sessional || sessional }
+            return raced
+        }
         let url = fileURL(name)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         var handle: OpaquePointer?
@@ -177,7 +187,8 @@ final class SQLiteHost: @unchecked Sendable {
             throw error
         }
         // The official connection: WAL, journal_size_limit, busy_timeout, synchronous NORMAL, cache_spill, analysis_limit…
-        let setup = "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000; PRAGMA journal_size_limit=67108864; PRAGMA temp_store=MEMORY;"
+        // `busy_timeout` first: the other pragmas already take locks (a last connection closing checkpoints the WAL).
+        let setup = "PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA journal_size_limit=67108864; PRAGMA temp_store=MEMORY;"
         if sqlite3_exec(db, setup, nil, nil, nil) != SQLITE_OK {
             let error = Self.error(db, fallback: SQLITE_ERROR)
             sqlite3_close_v2(db)
@@ -189,14 +200,8 @@ final class SQLiteHost: @unchecked Sendable {
             action == SQLITE_ATTACH && name?.pointee != 0 ? SQLITE_DENY : SQLITE_OK
         }, nil)
         let connection = Connection(db: db, name: name, sessional: sessional)
-        return lock.withLock {
-            if let raced = connections[name] {
-                sqlite3_close_v2(db)
-                return raced
-            }
-            connections[name] = connection
-            return connection
-        }
+        lock.withLock { connections[name] = connection }
+        return connection
     }
 
     private func connection(_ fullname: String) throws -> Connection {
