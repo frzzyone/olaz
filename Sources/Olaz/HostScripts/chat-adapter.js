@@ -1213,9 +1213,11 @@
     });
     return VIDEO.cloud && VIDEO.entry && VIDEO.consts && VIDEO.utils ? VIDEO : null;
   };
+  // Downloading needs the official modules and the store, not an open chat (`ready` waits for a chat box).
+  const mediaReady = async () => !!(await waitFor(() => window.__zaloRequire && window.__zaloStore && typeof window.__zaloEachExport === 'function', 8000));
   const resolveVideoNow = async (convId, msgId) => {
     const done = (state, extra) => Object.assign({ state }, extra || {});
-    if (!(await ready())) return done('unavailable', { reason: 'not-ready' });
+    if (!(await mediaReady())) return done('unavailable', { reason: 'not-ready' });
     const mods = videoModules();
     if (!mods) return done('unavailable', { reason: 'modules' });
     const msg = await mediaMessage(convId, msgId);
@@ -1264,7 +1266,7 @@
   // {state:'ok', url, name} of a file or voice message: Olaz downloads those itself, as when the user opens them.
   const mediaLink = async (convId, msgId) => {
     convId = String(convId); msgId = String(msgId);
-    if (!(await ready())) return { state: 'unavailable', reason: 'not-ready' };
+    if (!(await mediaReady())) return { state: 'unavailable', reason: 'not-ready' };
     const msg = findMessage(convId, msgId) || await storedMessage(convId, msgId);
     if (!msg) return { state: 'unavailable', reason: findMessageCache() ? 'message' : 'modules' };
     const e2ee = Number(msg.e2eeStatus) || 0;
@@ -1279,7 +1281,7 @@
     const done = (state, extra) => Object.assign({ state }, extra || {});
     if (kind === 'video') return resolveVideoNow(convId, msgId);
     if (kind !== 'photo' && kind !== 'videoThumb') return done('unsupported', { reason: 'kind' });
-    if (!(await ready())) return done('unavailable', { reason: 'not-ready' });
+    if (!(await mediaReady())) return done('unavailable', { reason: 'not-ready' });
     const mods = mediaModules();
     if (!mods) return done('unavailable', { reason: 'modules' });
     const msg = await mediaMessage(convId, msgId);

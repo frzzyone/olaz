@@ -646,6 +646,25 @@ private var utc: Calendar {
         #expect(h.run("g", "window.__zaloChat.mediaLink('g5', '99')")?["reason"] as? String == "message")
     }
 
+    /// After a start no chat is open: there is no chat box, and keeping media needs none. (Seen live: it waited for one.)
+    @Test func noChatHasToBeOpen() throws {
+        let h = harness()
+        h.ctx.evaluateScript("""
+        hub.chatboxController = null;
+        var stored = {
+          '31': { msgId: '31', cliMsgId: '131', fromUid: 'u9', toUid: 'g5', msgType: 2, status: 1, sendDttm: 1760000000000, message: { hdUrl: 'https://cdn.example.test/p/h1.jpg' } },
+          '32': { msgId: '32', cliMsgId: '132', fromUid: 'u9', toUid: 'g5', msgType: 18, status: 1, sendDttm: 1760000000000, message: { oriUrl: 'https://cdn.example.test/v.mp4' } },
+          '41': { msgId: '41', cliMsgId: '141', fromUid: 'u9', toUid: 'g5', msgType: 19, status: 1, sendDttm: 1760000000000, message: { title: 'a.pdf', href: 'https://cdn.example.test/f/41' } }
+        };
+        // Exported the way module "MPLC" does it: the cache is the default export.
+        exportsList.push({ default: { getMessageAsync: async function (id) { return stored[id]; }, getMappedMessagesByConvIdAsync: async function () {} } });
+        """)
+        for (call, what) in [("resolveMedia('g5', '31', 'photo')", "photo"), ("resolveMedia('g5', '32', 'video')", "video"), ("mediaLink('g5', '41')", "file")] {
+            let answer = h.run(what, "window.__zaloChat.\(call)")
+            #expect(answer?["state"] as? String == "ok", "\(what): \(String(describing: answer))")
+        }
+    }
+
     @Test func withoutTheOfficialCacheNothingIsLookedUp() {
         let h = harness()
         #expect(h.run("p", "window.__zaloChat.resolveMedia('g5', '31', 'photo')")?["reason"] as? String == "modules")
