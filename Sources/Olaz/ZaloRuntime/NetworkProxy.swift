@@ -95,6 +95,10 @@ final class NetworkProxy: NSObject, WKScriptMessageHandlerWithReply {
         didReceive message: WKScriptMessage,
         replyHandler: @escaping @MainActor @Sendable (Any?, String?) -> Void
     ) {
+        guard OfficialClientHost.admits(message, handler: "znet") else {
+            replyHandler(nil, OfficialClientHost.refusal)
+            return
+        }
         guard let body = message.body as? [String: Any], let op = body["op"] as? String else {
             replyHandler(nil, "bad message")
             return
@@ -118,9 +122,17 @@ final class NetworkProxy: NSObject, WKScriptMessageHandlerWithReply {
 
     // MARK: HTTP
 
-    private func performHTTP(_ body: [String: Any]) async -> [String: Any] {
+    /// What `network-shim.js` sends here. URLSession alone would also read file:// URLs.
+    nonisolated static func isHTTP(_ url: URL) -> Bool { ["http", "https"].contains(url.scheme?.lowercased() ?? "") }
+    nonisolated static func isWebSocket(_ url: URL) -> Bool { ["ws", "wss"].contains(url.scheme?.lowercased() ?? "") }
+
+    func performHTTP(_ body: [String: Any]) async -> [String: Any] {
         guard let urlString = body["url"] as? String, let url = URL(string: urlString) else {
             return ["error": "bad url"]
+        }
+        guard Self.isHTTP(url) else {
+            EngineLog.shared.refused("scheme", "http")
+            return ["error": "unsupported URL scheme"]
         }
         var request = URLRequest(url: url)
         request.httpMethod = body["method"] as? String ?? "GET"
@@ -385,6 +397,12 @@ final class NetworkProxy: NSObject, WKScriptMessageHandlerWithReply {
     private func openSocket(_ body: [String: Any]) {
         guard let id = (body["id"] as? NSNumber)?.intValue,
               let urlString = body["url"] as? String, let url = URL(string: urlString) else { return }
+        guard Self.isWebSocket(url) else {
+            EngineLog.shared.refused("scheme", "websocket")
+            emit(id, "error", [:])
+            emit(id, "close", ["code": 1006, "reason": "", "wasClean": false])
+            return
+        }
         let params = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.map(\.name) ?? []
         socketTrace?("ws#\(id) open \(url.host() ?? "")\(url.path()) params=\(params) open-sockets=\(sockets.count)")
         let protocols = body["protocols"] as? [String] ?? []
