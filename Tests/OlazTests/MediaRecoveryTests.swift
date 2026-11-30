@@ -373,16 +373,25 @@ private func hasQuarantine(_ url: URL) -> Bool { getxattr(url.path, "com.apple.q
     @MainActor @Test func queueIsLIFOAndDropsCancelledWork() async {
         let resolver = MediaResolver(maxConcurrent: 1)
         var order: [String] = []
-        let gate = Task { @MainActor in
-            await resolver.resolve(key: "head") { try? await Task.sleep(for: .milliseconds(80)); order.append("head"); return .expired }
+        var openGate: CheckedContinuation<Void, Never>?
+        func settle(_ condition: () -> Bool) async {
+            for _ in 0..<500 where !condition() { try? await Task.sleep(for: .milliseconds(10)) }
         }
-        try? await Task.sleep(for: .milliseconds(20))             // head holds the only slot
-        let stale = Task { @MainActor in await resolver.resolve(key: "stale") { order.append("stale"); return .expired } }
-        let older = Task { @MainActor in await resolver.resolve(key: "older") { order.append("older"); return .expired } }
-        let newest = Task { @MainActor in await resolver.resolve(key: "newest") { order.append("newest"); return .expired } }
-        try? await Task.sleep(for: .milliseconds(20))
+        func enqueue(_ key: String) -> Task<MediaResolution, Never> {
+            Task { @MainActor in await resolver.resolve(key: key) { order.append(key); return .expired } }
+        }
+        let head = Task { @MainActor in
+            await resolver.resolve(key: "head") { await withCheckedContinuation { openGate = $0 }; order.append("head"); return .expired }
+        }
+        await settle { openGate != nil }                          // head holds the only slot
+        let stale = enqueue("stale"); await settle { resolver.queuedCount == 1 }
+        let older = enqueue("older"); await settle { resolver.queuedCount == 2 }
+        let newest = enqueue("newest"); await settle { resolver.queuedCount == 3 }
         stale.cancel()                                            // its view scrolled away while queued
-        _ = await gate.value; _ = await older.value; _ = await newest.value; _ = await stale.value
+        await settle { resolver.queuedCount == 2 }
+        #expect(resolver.queuedCount == 2)
+        openGate?.resume()
+        _ = await head.value; _ = await older.value; _ = await newest.value; _ = await stale.value
         #expect(order == ["head", "newest", "older"])
     }
 }

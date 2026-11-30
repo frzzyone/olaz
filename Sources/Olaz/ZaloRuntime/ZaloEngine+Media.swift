@@ -53,6 +53,7 @@ final class MediaResolver {
     private var running = 0
     private var queue: [(id: UUID, continuation: CheckedContinuation<Bool, Never>)] = []
     let maxConcurrent: Int
+    var queuedCount: Int { queue.count }
 
     init(maxConcurrent: Int = 3) { self.maxConcurrent = maxConcurrent }
 
