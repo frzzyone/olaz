@@ -121,3 +121,84 @@ import SwiftUI
         #expect(!ShellOpenPolicy.mayOpenReceived(alias, displayName: "c.txt"))
     }
 }
+
+// MARK: - Numbers and dates
+
+@Suite struct HostileNumberTests {
+    private let huge = NSNumber(value: 1e300)
+
+    @Test func reactionTotalsAreClamped() throws {
+        let users: [[String: Any]] = (0..<2000).map { ["uid": "\($0)", "total": huge, "icons": [["emoji": "👍", "count": huge]]] }
+        let detail = try #require(ReactionDetail(json: ["tabs": [["emoji": "👍", "total": huge]], "users": users]))
+        #expect(detail.total == clampedInt(1e300) && detail.tabs[0].total == detail.total)
+        #expect(detail.rows(for: "👍").count == 2000)
+        #expect(ReactionDetail.shortCount(detail.total) == "9k+")
+        let negative = try #require(ReactionDetail(json: ["users": [["uid": "1", "total": -5]]]))
+        #expect(negative.total == 0)
+    }
+
+    @Test func pollTotalsAreClamped() throws {
+        let options: [[String: Any]] = (0..<2000).map { ["id": "\($0)", "content": "x", "votes": huge] }
+        let poll = try #require(PollDetail(json: ["id": "1", "options": options]))
+        #expect(poll.totalVotes == clampedInt(1e300))
+    }
+
+    @MainActor @Test func cloudSizesAreClamped() {
+        let size = clampedInt64(1e300)
+        #expect(CloudBreakdown(photo: size, video: size, file: size, voice: size).total == size)
+        #expect(CloudBreakdown(photo: .max, video: .max, file: 0, voice: 0).total == size)
+        #expect(clampedSum((0..<3000).lazy.map { _ in Int64.max }) == size)
+        #expect(clampedSum([1, 2, 3]) == 6)
+        #expect(CloudFormat.duration(65) == "1:05" && CloudFormat.duration(.nan) == "0:00" && !CloudFormat.duration(1e300).isEmpty)
+        #expect(VideoPlayback.timeString(65) == "1:05" && !VideoPlayback.timeString(1e300).isEmpty)
+    }
+
+    @Test(arguments: [1e300, -1e300, 9e15, 0, 1.7e12]) func datesAreClamped(_ ms: Double) {
+        let message = ChatMessage(json: ["id": "1", "date": NSNumber(value: ms), "kind": ["type": "text"]], fallbackConversation: "c")!
+        #expect(abs(message.date.timeIntervalSince1970) <= 9e12)
+        #expect(!ChatFormat.daySeparator(message.date).isEmpty)
+        #expect(contentDate(ms) == (ms == 1.7e12 ? Date(timeIntervalSince1970: 1.7e9) : nil))
+    }
+}
+
+// MARK: - Editing at a mention
+
+@MainActor @Suite struct MentionEditingTests {
+    private struct Field {
+        let view: ComposerTextView.FieldTextView
+        let coordinator: ComposerTextView.Coordinator
+    }
+
+    private func field(_ text: String, _ mentions: [Mention]) -> Field {
+        let view = ComposerTextView.FieldTextView(frame: NSRect(x: 0, y: 0, width: 300, height: 40))
+        let coordinator = ComposerTextView.Coordinator(
+            ComposerTextView(text: .constant(text), mentions: .constant(mentions), height: .constant(20), focusTick: 0, onSend: {}))
+        view.delegate = coordinator
+        view.allowsUndo = true
+        ComposerTextView.setContent(view, text: text, mentions: mentions)
+        return Field(view: view, coordinator: coordinator)
+    }
+
+    @Test func deleteBesideAMentionRemovesIt() {
+        let f = field("chào @An Bình nhé", [Mention(uid: "1", pos: 5, len: 8)])
+        f.view.setSelectedRange(NSRange(location: 13, length: 0))
+        f.view.deleteBackward(nil)
+        #expect(f.view.string == "chào  nhé" && f.view.selectedRange().location == 5)
+        f.view.deleteBackward(nil)   // the next one is an ordinary delete again
+        #expect(f.view.string == "chào nhé")
+    }
+
+    @Test func replacingInsideAMentionReplacesAllOfIt() {
+        let f = field("@An Bình nhé", [Mention(uid: "1", pos: 0, len: 8)])
+        f.view.setSelectedRange(NSRange(location: 3, length: 2))
+        f.view.insertText("x", replacementRange: f.view.selectedRange())
+        #expect(f.view.string == "x nhé")
+    }
+
+    @Test func aRangeOverTwoMentionsRemovesBoth() {
+        let f = field("@An@Binh z", [Mention(uid: "1", pos: 0, len: 3), Mention(uid: "2", pos: 3, len: 5)])
+        f.view.setSelectedRange(NSRange(location: 2, length: 3))
+        f.view.deleteBackward(nil)
+        #expect(f.view.string == " z")
+    }
+}

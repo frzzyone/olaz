@@ -58,7 +58,7 @@ struct CloudBreakdown: Equatable, Sendable {
     var video: Int64 = 0
     var file: Int64 = 0
     var voice: Int64 = 0
-    var total: Int64 { photo + video + file + voice }
+    var total: Int64 { clampedSum([photo, video, file, voice]) }
 
     func bytes(_ kind: CloudItemKind) -> Int64 {
         switch kind {
@@ -200,7 +200,7 @@ extension ZaloEngine {
             return .ready(CloudFile(
                 url: URL(fileURLWithPath: path), kind: CloudItemKind(rawValue: json["kind"] as? String ?? "") ?? .other,
                 title: json["title"] as? String ?? "", ext: json["ext"] as? String ?? "",
-                size: (json["size"] as? NSNumber)?.int64Value ?? 0, date: ms > 0 ? Date(timeIntervalSince1970: ms / 1000) : nil))
+                size: max(0, clampedInt64((json["size"] as? NSNumber)?.doubleValue ?? 0)), date: contentDate(ms)))
         case "expired": return .expired
         default: return .failed("Không tải được nội dung này lúc này. Vui lòng thử lại sau.")
         }
@@ -244,10 +244,10 @@ extension ZaloEngine {
     func handleCloud(state: [String: Any]) {
         guard let json = state["zcloud"] as? [String: Any] else { return }
         var next = cloud
-        func int(_ value: Any?) -> Int64 { (value as? NSNumber)?.int64Value ?? 0 }
+        func int(_ value: Any?) -> Int64 { clampedInt64((value as? NSNumber)?.doubleValue ?? 0) }
         func date(_ value: Any?) -> Date? {
             let ms = (value as? NSNumber)?.doubleValue ?? 0
-            return ms > 0 ? Date(timeIntervalSince1970: ms / 1000) : nil
+            return contentDate(ms)
         }
         func breakdown(_ value: Any?) -> CloudBreakdown {
             let d = value as? [String: Any] ?? [:]
@@ -297,7 +297,7 @@ extension ZaloEngine {
         return CloudItem(
             id: key, kind: CloudItemKind(rawValue: json["kind"] as? String ?? "") ?? .other,
             conversationId: json["conv"] as? String ?? "", conversationName: json["convName"] as? String ?? "",
-            size: (json["size"] as? NSNumber)?.int64Value ?? 0, date: ms > 0 ? Date(timeIntervalSince1970: ms / 1000) : nil,
+            size: max(0, clampedInt64((json["size"] as? NSNumber)?.doubleValue ?? 0)), date: contentDate(ms),
             title: json["title"] as? String ?? "", ext: json["ext"] as? String ?? "",
             duration: ((json["duration"] as? NSNumber)?.doubleValue ?? 0) / 1000,
             width: (json["width"] as? NSNumber)?.intValue ?? 0, height: (json["height"] as? NSNumber)?.intValue ?? 0)

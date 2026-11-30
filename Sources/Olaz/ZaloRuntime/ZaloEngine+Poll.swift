@@ -42,7 +42,7 @@ struct PollDetail: Equatable, Sendable, Identifiable {
         func flag(_ key: String) -> Bool { (json[key] as? NSNumber)?.boolValue ?? false }
         func date(_ key: String) -> Date? {
             let ms = (json[key] as? NSNumber)?.doubleValue ?? 0
-            return ms > 0 && ms < 4_102_444_800_000 ? Date(timeIntervalSince1970: ms / 1000) : nil
+            return contentDate(ms)
         }
         self.id = id
         groupId = text("groupId")
@@ -67,7 +67,7 @@ struct PollDetail: Equatable, Sendable, Identifiable {
         }
     }
 
-    var totalVotes: Int { options.reduce(0) { $0 + $1.votes } }
+    var totalVotes: Int { clampedSum(options.lazy.map(\.votes)) }
 
     func isExpired(at now: Date = .now) -> Bool { expires.map { $0 < now } ?? false }
 

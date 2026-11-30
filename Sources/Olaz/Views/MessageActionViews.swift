@@ -213,7 +213,7 @@ private struct DeleteUndoBar: View {
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
-            let left = max(0, Int(undo.deadline.timeIntervalSince(context.date).rounded(.up)))
+            let left = max(0, clampedInt(undo.deadline.timeIntervalSince(context.date).rounded(.up)))
             HStack(spacing: 10) {
                 Image(systemName: "trash").font(.system(size: 12)).foregroundStyle(.secondary)
                 Text("\(undo.count) tin nhắn đã xóa").font(.system(size: 12.5, weight: .medium))

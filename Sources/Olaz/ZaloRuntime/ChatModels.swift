@@ -379,7 +379,7 @@ extension ChatMessage {
             isMine: json["isMine"] as? Bool ?? false,
             kind: Kind(json: json["kind"] as? [String: Any] ?? [:]),
             text: json["text"] as? String ?? "",
-            date: Date(timeIntervalSince1970: number(json["date"]) / 1000),
+            date: Date(timeIntervalSince1970: Double(clampedInt(number(json["date"]))) / 1000),
             status: Status(rawValue: json["status"] as? String ?? "") ?? .sent,
             quote: quote,
             reactions: reactions,
@@ -559,8 +559,7 @@ struct ReminderSnapshot: Equatable, Sendable {
         id = root["rid"] as? String ?? ""
         title = root["title"] as? String ?? ""
         let ms = (root["start"] as? NSNumber)?.doubleValue ?? 0
-        // Plausible timestamps only (1970 … 2100).
-        start = ms > 0 && ms < 4_102_444_800_000 ? Date(timeIntervalSince1970: ms / 1000) : nil
+        start = contentDate(ms)
         repeatLabel = root["repeat"] as? String ?? ""
         creatorName = root["creatorName"] as? String ?? ""
         onlyMe = flag("onlyMe"); isGroup = flag("isGroup"); canRsvp = flag("canRsvp"); canView = flag("canView"); deleted = flag("deleted")
@@ -638,6 +637,14 @@ func clampedInt(_ value: Double) -> Int {
 
 func clampedInt64(_ value: Double) -> Int64 { Int64(clampedInt(value)) }
 
+/// The sum of counts or sizes from content: many clamped values still overflow when added.
+func clampedSum<T: FixedWidthInteger>(_ values: some Sequence<T>) -> T { T(clampedInt(values.reduce(0.0) { $0 + Double($1) })) }
+
+/// A timestamp from content in ms; only plausible ones (1970 … 2100), anything else is sender noise.
+func contentDate(_ ms: Double) -> Date? {
+    ms > 0 && ms < 4_102_444_800_000 ? Date(timeIntervalSince1970: ms / 1000) : nil
+}
+
 /// The only links a message card may open: plain web pages. Mirrors the official `validOpenUrl` / `removeMaliciousScheme`
 /// guard but stricter (allow-list), because `file:`, `smb:`, `ssh:` or app schemes would launch or mount things.
 enum WebLink {
@@ -706,9 +713,7 @@ extension ChatMessage.Kind {
             card.actions = (json["actions"] as? [Any] ?? []).compactMap { $0 as? String }.filter { !$0.isEmpty }
             card.avatars = (json["avatars"] as? [Any] ?? []).compactMap { url($0) }
             card.reminderTitle = text("reminderTitle")
-            let start = number("reminderStart")
-            // Plausible timestamps only (1970 … 2100); anything else is sender noise.
-            card.reminderStart = start > 0 && start < 4_102_444_800_000 ? Date(timeIntervalSince1970: start / 1000) : nil
+            card.reminderStart = contentDate(number("reminderStart"))
             card.reminderRepeat = text("reminderRepeat")
             self = .ecard(card)
         case "oaMessage":
@@ -767,7 +772,7 @@ struct ReactionDetail: Equatable, Sendable {
 
     var isEmpty: Bool { users.isEmpty }
     /// "Tất cả" total (counts types without an icon too).
-    var total: Int { users.reduce(0) { $0 + $1.total } }
+    var total: Int { clampedSum(users.lazy.map(\.total)) }
 
     /// Fallback shown when the official client has no profile for a reactor.
     static let unknownName = "Người dùng Zalo"
@@ -809,7 +814,7 @@ struct ReactionDetail: Equatable, Sendable {
     /// Parses the `reactors` JS result; nil when it is not the expected object (JS `null` = unknown).
     init?(json: Any?) {
         guard let root = json as? [String: Any] else { return nil }
-        func int(_ value: Any?) -> Int { (value as? NSNumber)?.intValue ?? 0 }
+        func int(_ value: Any?) -> Int { max(0, clampedInt((value as? NSNumber)?.doubleValue ?? 0)) }
         tabs = (root["tabs"] as? [[String: Any]] ?? []).compactMap { row in
             ReactionIcon(json: row).map { Tab(icon: $0, total: int(row["total"])) }
         }

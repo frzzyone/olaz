@@ -576,6 +576,7 @@ struct ComposerTextView: NSViewRepresentable {
     @MainActor final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: ComposerTextView
         var lastFocusTick = 0
+        private var expandingMention = false
         init(_ parent: ComposerTextView) { self.parent = parent }
 
         /// Text set from outside (restored draft) while composing: `base` is what the field held then.
@@ -624,6 +625,8 @@ struct ComposerTextView: NSViewRepresentable {
 
         /// A mention is atomic: any edit touching it replaces/deletes the whole token.
         func textView(_ tv: NSTextView, shouldChangeTextIn range: NSRange, replacementString: String?) -> Bool {
+            // `shouldChangeText` below asks this delegate again for the widened range, which still touches the token.
+            if expandingMention { return true }
             guard let storage = tv.textStorage, storage.length > 0, !tv.hasMarkedText() else { return true }
             var expanded = range
             var touched = false
@@ -636,6 +639,8 @@ struct ComposerTextView: NSViewRepresentable {
             }
             guard touched, expanded.location != NSNotFound else { return true }
             let replacement = NSAttributedString(string: replacementString ?? "", attributes: ComposerTextView.baseAttributes)
+            expandingMention = true
+            defer { expandingMention = false }
             guard tv.shouldChangeText(in: expanded, replacementString: replacement.string) else { return false }
             storage.replaceCharacters(in: expanded, with: replacement)
             tv.didChangeText()

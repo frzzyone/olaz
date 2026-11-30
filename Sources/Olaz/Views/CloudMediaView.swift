@@ -182,7 +182,7 @@ struct CloudMediaView: View {
                 Button("Xoá dữ liệu", role: .destructive) { performDelete() }
                 Button("Huỷ", role: .cancel) { deleteTargets = [] }
             } message: {
-                Text("\(CloudFormat.size(deleteTargets.reduce(0) { $0 + $1.size })) dữ liệu sẽ được xoá và không thể khôi phục. Tin nhắn tương ứng cũng được xoá đồng bộ trên các thiết bị của bạn.")
+                Text("\(CloudFormat.size(clampedSum(deleteTargets.map(\.size)))) dữ liệu sẽ được xoá và không thể khôi phục. Tin nhắn tương ứng cũng được xoá đồng bộ trên các thiết bị của bạn.")
             }
     }
 
@@ -317,7 +317,7 @@ struct CloudMediaView: View {
         if model.isSelecting {
             HStack(spacing: 12) {
                 let chosen = model.items.filter { model.selection.contains($0.id) }
-                Text(chosen.isEmpty ? "Chọn các mục để xoá" : "Đã chọn \(chosen.count) • \(CloudFormat.size(chosen.reduce(0) { $0 + $1.size }))")
+                Text(chosen.isEmpty ? "Chọn các mục để xoá" : "Đã chọn \(chosen.count) • \(CloudFormat.size(clampedSum(chosen.map(\.size))))")
                     .font(.system(size: 13, weight: .medium))
                 Spacer()
                 Button("Chọn tất cả") { model.selection = Set(model.items.map(\.id)) }.buttonStyle(.glass)
