@@ -19,6 +19,8 @@ Each test must be seen failing before its fix.
 
 - [x] 3.1 Reopen after a delete by another page. Verify: test on a real page
 
+- [x] 3.2 A restarted worker gets its own database channel (found in the first live sync). Verify: tests on a real page, each seen failing first
+
 ## 4. Integration
 
 - [x] 4.1 Full suite, and an independent review. Verify: findings resolved or listed

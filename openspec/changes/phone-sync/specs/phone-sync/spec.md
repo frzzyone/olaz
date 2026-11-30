@@ -96,3 +96,14 @@ After one page deletes a database, another page's next statement SHALL run on a 
 #### Scenario: Reset by another page
 - **WHEN** a page uses a database that another page has deleted
 - **THEN** it is opened and migrated again before the statement runs
+
+### Requirement: A restarted worker gets its own database channel
+When a script ends, its database channels SHALL be forgotten, so that the next script of the same name gets its own.
+
+#### Scenario: Worker restarted during a sync
+- **WHEN** a sync worker ends and another starts under the same name
+- **THEN** the new worker receives a channel and its statements are answered
+
+#### Scenario: Worker ends during a schema upgrade
+- **WHEN** a worker ends before answering a schema upgrade request
+- **THEN** the next worker is asked to run it without waiting for a timeout

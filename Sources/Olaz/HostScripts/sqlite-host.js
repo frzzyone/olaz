@@ -61,6 +61,22 @@
     diag('channel ' + channelID + ' opened for ' + current);
     return Promise.resolve();
   };
+  // A script that ended (the sync stops and restarts its database workers under the same name): the official broker
+  // forgets its channels and tells every script, so that the next one of that name gets a port of its own.
+  local['$zscript.notifyScriptTerminated'] = (name) => {
+    let closed = 0;
+    for (const [key, channel] of channels) {
+      if (channel.requester !== String(name)) continue;
+      channels.delete(key);
+      for (const [id, pending] of invokes) if (pending.channel === channel) { invokes.delete(id); pending.reject(new Error('script terminated')); }
+      closed++;
+    }
+    // Only to who listens now: delivered late, it would reach the next script of that name.
+    const bridge = window.__zaloBridge;
+    if (closed && bridge.ipcHasListener('channel-terminated')) bridge.ipcEmit('channel-terminated', [name]);
+    diag('script ended, channels closed: ' + closed);
+    return Promise.resolve();
+  };
   local['$zMsgChannel.notifyPortDelivered'] = (current, target, channelID, sessionID) => {
     const channel = channels.get(current + '|' + channelID);
     if (!channel || target !== HOST || channel.sessionID !== sessionID || channel.established) return Promise.resolve();
@@ -71,14 +87,14 @@
 
   // ---- port protocol ----
   let invokeSeq = 0;
-  const invokes = new Map(); // host → renderer requests in flight: id → {resolve, reject}
+  const invokes = new Map(); // host → renderer requests in flight: id → {resolve, reject, channel}
   const respond = (channel, id, meta, error, result) => {
     const message = { [MSG_ID]: id, type: RESPONSE, error, result, meta: Object.assign({}, meta || {}, { handledDttm: Date.now() }) };
     try { channel.port.postMessage(message); } catch (e) { diag('respond failed: ' + errorName(e)); }
   };
   const invokeRenderer = (channel, data) => new Promise((resolve, reject) => {
     const id = 'sqlite-host-' + (++invokeSeq);
-    invokes.set(id, { resolve, reject });
+    invokes.set(id, { resolve, reject, channel });
     channel.port.postMessage({ [MSG_ID]: id, type: REQUEST, data, meta: { createdDttm: Date.now() } });
   });
   const listen = (channel) => {

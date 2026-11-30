@@ -123,4 +123,78 @@ struct PhoneSyncTests {
         #expect((await a.host.evaluate("try { await window.send('INSERT INTO nope VALUES (1)'); return 'ok' } catch (e) { return e.code }") as? String) == "SQLITE_ERROR")
         await sql.closeAll()
     }
+
+    /// Zalo's sync stops and restarts its database workers under the same name. The dead worker's channel must not
+    /// stand in for the new one's: left without a port, every statement the new worker sends waits for a timeout.
+    @Test func restartedWorkerGetsItsOwnDatabaseChannel() async throws {
+        let sql = SQLiteHost(root: FileManager.default.temporaryDirectory.appendingPathComponent("olaz-phonesync-\(UUID())"))
+        let page = try HostHarness(files: ["index.html": "<script>window.seen={main:{}}</script>"]) { ZaloMainProcess(platform: ZaloPlatform(appVersion: "0", userData: FileManager.default.temporaryDirectory.appendingPathComponent("olaz-sync-\(UUID())"))).install(on: $0); sql.install(on: $0); $0.value("$znode.sqliteHostEnabled", true) }
+        defer { page.host.shutdown() }
+        _ = try await page.load(expecting: ["main"])
+        // Through the global, as the official worker wrapper calls it: (current, target, channelID), then (name).
+        let result = await page.host.evaluate("""
+            try {
+            const ports = {}, gone = [], settle = () => new Promise(r => setTimeout(r, 100));
+            window.__zaloBridge.ipcHasListener = () => true;
+            window.__zaloBridge.ipcEmitPorts = (c, args, p) => { (ports[args[0].nameOfCurrentScript] ||= []).push(p[0]); };
+            window.__zaloBridge.ipcEmit = (c, args) => { if (c === 'channel-terminated') gone.push(args[0]); };
+            const open = async (name) => { $zMsgChannel.requestOpenChannelTo(name, 'utility-process-sqlite', 'dal'); await settle(); return (ports[name] || []).length; };
+            const ask = (port) => Promise.race([
+              new Promise(r => { port.onmessage = (e) => { if (e.data.type === 'invoke-msg-response') r(e.data.error ? 'error' : 'answer'); };
+                port.postMessage({ 'zmsg-port-msg-id': 'x', type: 'invoke-msg-request', data: { typeID: 'DAL_UTILITY', data: {
+                  type: 'DAL_UTILITY/GET_PARTITION_KEYS', payload: { fullname: 'w' } } } }); }),
+              new Promise(r => setTimeout(() => r('silence'), 2000))]);
+            const out = {};
+            out.first = [await open('w-1'), await open('w-2')];
+            out.duplicate = await open('w-2');
+            $zscript.notifyScriptTerminated('w-2'); await settle();
+            out.gone = gone.join();
+            out.reopened = await open('w-2');
+            out.fresh = out.reopened === 2 ? await ask(ports['w-2'][1]) : 'no port';
+            out.other = await ask(ports['w-1'][0]);
+            out.otherStillOpen = await open('w-1');
+            $zscript.notifyScriptTerminated('unknown'); await settle();
+            return JSON.stringify(out);
+            } catch (e) { return String(e); }
+            """) as? String
+        #expect(result == #"{"first":[1,1],"duplicate":1,"gone":"w-2","reopened":2,"fresh":"answer","other":"answer","otherStillOpen":1}"#)
+        await sql.closeAll()
+    }
+
+    /// A worker stopped while it was upgrading a schema: the next one must not wait ten minutes for its answer.
+    @Test func schemaUpgradeOfAStoppedWorkerIsHandedToTheNextOne() async throws {
+        let sql = SQLiteHost(root: FileManager.default.temporaryDirectory.appendingPathComponent("olaz-phonesync-\(UUID())"))
+        let page = try HostHarness(files: ["index.html": "<script>window.seen={main:{}}</script>"]) { ZaloMainProcess(platform: ZaloPlatform(appVersion: "0", userData: FileManager.default.temporaryDirectory.appendingPathComponent("olaz-sync-\(UUID())"))).install(on: $0); sql.install(on: $0); $0.value("$znode.sqliteHostEnabled", true) }
+        defer { page.host.shutdown() }
+        _ = try await page.load(expecting: ["main"])
+        let result = await page.host.evaluate("""
+            try {
+            let port = null; const asked = [];
+            window.__zaloBridge.ipcHasListener = () => true;
+            window.__zaloBridge.ipcEmitPorts = (c, args, p) => { port = p[0]; };
+            window.__zaloBridge.ipcEmit = () => {};
+            const until = async (f) => { for (const end = Date.now() + 10000; Date.now() < end && !f();) await new Promise(r => setTimeout(r, 10)); return !!f(); };
+            const open = async () => { port = null; $zMsgChannel.requestOpenChannelTo('w', 'utility-process-sqlite', 'dal'); return until(() => port); };
+            const post = (p, id, query, migrate) => p.postMessage({ 'zmsg-port-msg-id': id, type: 'invoke-msg-request', data: { typeID: 'SQL_STATEMENT', data: {
+              connection: { fullname: 'm', version: 3, sessional: false }, libMethod: 'run', statement: { query: { query, params: 0 }, params: [], migrate } } } });
+            await open(); const old = port;
+            old.onmessage = (e) => { if (e.data.type === 'invoke-msg-request') asked.push('old'); };   // never answers: it is stopped
+            post(old, 'a', 'SELECT 1');
+            if (!await until(() => asked.length === 1)) return 'not asked';
+            $zscript.notifyScriptTerminated('w');
+            if (!await open()) return 'no new port';
+            let answered = null; const fresh = port;
+            fresh.onmessage = (e) => { const m = e.data;
+              if (m['zmsg-port-msg-id'] === 'b') { answered = m.error ? 'error' : 'ok'; return; }
+              if (m.type !== 'invoke-msg-request') return;
+              asked.push('new'); post(fresh, 'm1', 'PRAGMA user_version=3', true);
+              fresh.postMessage({ 'zmsg-port-msg-id': m['zmsg-port-msg-id'], type: 'invoke-msg-response', error: null, result: null }); };
+            post(fresh, 'b', 'SELECT 1');
+            await until(() => answered);
+            return asked.join() + ' ' + answered;
+            } catch (e) { return String(e); }
+            """) as? String
+        #expect(result == "old,new ok")
+        await sql.closeAll()
+    }
 }
