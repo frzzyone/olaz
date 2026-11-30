@@ -69,37 +69,30 @@
   // instance per name, dot-path keys, synchronous reads and writes.
   const sync = (p, args) => window.__zaloBridge.callSync(p, args);
   const getPathValue = (obj, key) => String(key).split('.').reduce((o, k) => (o == null ? undefined : o[k]), obj);
-  const setPathValue = (obj, key, value) => {
-    const parts = String(key).split('.'); let o = obj;
-    for (const k of parts.slice(0, -1)) { if (o[k] == null || typeof o[k] !== 'object') o[k] = {}; o = o[k]; }
-    o[parts[parts.length - 1]] = value;
-  };
-  const deletePathValue = (obj, key) => {
-    const parts = String(key).split('.'); let o = obj;
-    for (const k of parts.slice(0, -1)) { if (o == null) return; o = o[k]; }
-    if (o) delete o[parts[parts.length - 1]];
-  };
   const stores = new Map();
   function createStore(opts) {
     const name = (opts && opts.name) || 'config';
-    let data = Object.assign({}, (opts && opts.defaults) || {}, sync('$zelectron.storeRead', [name]) || {});
+    const defaults = (opts && opts.defaults) || {};
+    let data = Object.assign({}, defaults, sync('$zelectron.storeRead', [name]) || {});
     const listeners = new Set();
-    const persist = (old) => { sync('$zelectron.storeWrite', [name, data]); for (const l of listeners) { try { l(data, old); } catch {} } };
     const clone = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
+    // Changes go to Swift, which applies them to the file as it is now and answers with the result. Writing this copy back
+    // instead would drop what another page (main window / shared-worker window) stored since it was read.
+    const update = (changes) => {
+      const old = data;
+      data = Object.assign({}, defaults, sync('$zelectron.storeUpdate', [name, changes]) || {});
+      for (const l of listeners) { try { l(data, old); } catch {} }
+    };
+    const put = (key, value) => (value === undefined ? ['delete', String(key)] : ['set', String(key), value]);
     return {
       get(key, def) { if (key === undefined) return clone(data); const v = getPathValue(data, key); return v === undefined ? def : clone(v); },
-      set(key, value) {
-        const old = clone(data);
-        if (key && typeof key === 'object') for (const [k, v] of Object.entries(key)) setPathValue(data, k, v);
-        else setPathValue(data, key, value);
-        persist(old);
-      },
+      set(key, value) { update(key && typeof key === 'object' ? Object.entries(key).map(([k, v]) => put(k, v)) : [put(key, value)]); },
       has(key) { return getPathValue(data, key) !== undefined; },
-      delete(key) { const old = clone(data); deletePathValue(data, key); persist(old); },
-      clear() { const old = clone(data); data = {}; persist(old); },
-      reset(...keys) { const old = clone(data); for (const k of keys) setPathValue(data, k, getPathValue((opts && opts.defaults) || {}, k)); persist(old); },
+      delete(key) { update([['delete', String(key)]]); },
+      clear() { update([['clear']]); },
+      reset(...keys) { update(keys.map((k) => put(k, getPathValue(defaults, k)))); },
       get store() { return clone(data); },
-      set store(v) { const old = clone(data); data = Object.assign({}, v); persist(old); },
+      set store(v) { update([['replace', Object.assign({}, v)]]); },
       get size() { return Object.keys(data).length; },
       get path() { return sync('$zelectron.storePath', [name]); },
       onDidChange(key, cb) { const l = (n, o) => { const a = getPathValue(n, key), b = getPathValue(o, key); if (JSON.stringify(a) !== JSON.stringify(b)) cb(a, b); }; listeners.add(l); return () => listeners.delete(l); },
