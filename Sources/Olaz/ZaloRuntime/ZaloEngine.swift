@@ -86,7 +86,10 @@ final class ZaloEngine {
                 guard let self, self.conversationActions.hiddenKnown else { return nil }
                 return self.conversationActions.isHidden(id)
             },
-            chatName: { [weak self] id in self?.conversationIndex[id]?.displayName })
+            chatName: { [weak self] id in
+                guard let self else { return nil }
+                return self.conversationIndex[id]?.displayName ?? self.contacts.friends.first { $0.id == id }?.name ?? self.contacts.groups.first { $0.id == id }?.name
+            })
     }
 
     /// Why the session ended, shown on the login screen (e.g. kicked by another PC login).

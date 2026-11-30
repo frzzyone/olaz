@@ -497,6 +497,430 @@ private final class Scene {
     }
 }
 
+/// All that was rescued into the folder, and the folder to another place.
+@Suite(.serialized) @MainActor struct MediaKeeperCopyTests {
+    /// Rescued: photo 1 and video 3 (with preview) of g1, document 4 of 7, and one file that belongs to no message.
+    private func rescued(_ s: Scene, extra: Int = 0) async throws {
+        let rescue = s.base.appendingPathComponent("rescue"), index = s.base.appendingPathComponent("index")
+        for url in [rescue, index] { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true) }
+        for (name, data) in [("a.jpg", Scene.jpeg + Data("a".utf8)), ("t.jpg", Scene.jpeg + Data("t".utf8)), ("v.mp4", Scene.mp4), ("Hợp đồng.pdf", Data("%PDF".utf8)), ("lost.jpg", Scene.jpeg)] {
+            try data.write(to: rescue.appendingPathComponent(name))
+        }
+        s.message("g1", 1, age: 900 * 86400); s.message("g1", 3, type: 18, from: "0", age: 800 * 86400); s.message("7", 4, type: 19, age: 700 * 86400)
+        var rows = [("g1", "1", "photo", "a.jpg"), ("g1", Scene.cli(1), "photo", "a.jpg"), ("g1", "3", "video", "v.mp4"), ("g1", Scene.cli(3), "video", "v.mp4"),
+                    ("g1", "3", "videoThumb", "t.jpg"), ("7", "4", "file", "Hợp đồng.pdf"), ("g1", "77", "photo", "a.jpg")]   // 77: an id the message does not have any more
+        for n in 0..<extra {
+            try (Scene.jpeg + Data("e\(n)".utf8)).write(to: rescue.appendingPathComponent("e\(n).jpg"))
+            s.message("g1", 100 + n, age: 600 * 86400)
+            rows.append(("g1", String(100 + n), "photo", "e\(n).jpg"))
+        }
+        var db: OpaquePointer?
+        sqlite3_open(index.appendingPathComponent("1.sqlite").path, &db)
+        sqlite3_exec(db, "CREATE TABLE meta(key, value); CREATE TABLE media(conv, id, kind, path); INSERT INTO meta VALUES('version','1'),('account','1'),('root','\(rescue.path)')", nil, nil, nil)
+        for r in rows { sqlite3_exec(db, "INSERT INTO media VALUES('\(r.0)','\(r.1)','\(r.2)','\(r.3)')", nil, nil, nil) }
+        sqlite3_close(db)
+        s.keeper.clear(); s.localMedia.clear()
+        await s.localMedia.use(account: "1")?.value
+        s.keeper.use(account: "1")
+    }
+    private func content(_ s: Scene, _ conv: String, _ id: String, _ kind: LocalMedia.Kind) -> Data? { s.localMedia.file(conv, id, kind).flatMap { try? Data(contentsOf: $0) } }
+    private func inFolder(_ s: Scene, _ conv: String, _ id: String, _ kind: LocalMedia.Kind, _ name: String = "Zalo") -> Bool { s.localMedia.file(conv, id, kind)?.path.contains("/\(name)/") == true }
+
+    @Test func rescuedMediaIsBroughtIn() async throws {
+        let s = try Scene(); defer { s.end() }
+        try await rescued(s)
+        #expect(s.keeper.rescuedLeft() == 0, "nothing to offer before it is on")
+        try await s.on()
+        s.keeper.turnOff()
+        #expect(s.keeper.rescuedLeft() == 0)
+        try await s.on()
+        #expect(s.keeper.rescuedLeft() == 4)
+        await s.keeper.bringIn()
+        #expect(s.keeper.copying == nil && s.keeper.lastCopy == .init(done: 4, total: 4, failed: 0, unlinked: 1) && s.keeper.rescuedLeft() == 0)
+        #expect(s.files.count == 4 && s.keeper.counts.kept == 4)
+        for (conv, id, kind) in [("g1", "1", LocalMedia.Kind.photo), ("g1", Scene.cli(1), .photo), ("g1", "3", .video), ("g1", Scene.cli(3), .video), ("g1", "3", .videoThumb), ("7", "4", .file), ("g1", "77", .photo)] {
+            #expect(inFolder(s, conv, id, kind), "\(conv) \(id) \(kind)")
+        }
+        #expect(content(s, "g1", "3", .videoThumb) == Scene.jpeg + Data("t".utf8) && content(s, "g1", "3", .video) == Scene.mp4)
+        // Arranged by the message's date and side, not the file's.
+        let month = MediaName.file(date: s.now.addingTimeInterval(-800 * 86400), mine: true, document: nil, hash: "", ext: "").month
+        #expect(s.files.contains { $0.contains("/\(month)/") && $0.contains(" me ") && $0.hasSuffix(".mp4") })
+        #expect(s.files.contains { $0.precomposedStringWithCanonicalMapping.contains("Hợp đồng") && $0.hasSuffix(".pdf") })
+        // The originals are untouched, and a second time changes nothing.
+        #expect(try FileManager.default.contentsOfDirectory(atPath: s.base.appendingPathComponent("rescue").path).count == 5)
+        let before = s.files
+        await s.keeper.bringIn()
+        #expect(s.files == before && s.keeper.lastCopy == .init(done: 0, total: 0, failed: 0, unlinked: 1))
+    }
+
+    @Test func aMessageThatIsGoneStillKeepsItsFile() async throws {
+        let s = try Scene(); defer { s.end() }
+        try await rescued(s)
+        s.sql("g1", "DELETE FROM message")
+        try await s.on()
+        await s.keeper.bringIn()
+        #expect(s.files.count == 4 && inFolder(s, "g1", "1", .photo) && inFolder(s, "g1", Scene.cli(1), .photo))
+    }
+
+    @Test func aPreviewDoesNotCountAsItsVideo() async throws {
+        let s = try Scene(); defer { s.end() }
+        s.message("g1", 3, type: 18)
+        try await s.on()
+        await s.keeper.pass()
+        let store = try #require(try KeptMedia(url: s.base.appendingPathComponent("index/1.kept.sqlite"), account: "1", create: false))
+        var item = try #require(store.waiting().first?.item)
+        item.kind = .videoThumb
+        store.markKept(item, .init(path: "a/b/c.jpg", size: 1, sha256: ""))
+        #expect(store.counts().waiting == 1)
+    }
+
+    @Test func hiddenChatsAreNotBroughtIn() async throws {
+        let s = try Scene(); defer { s.end() }
+        try await rescued(s)
+        s.hidden = ["g1"]
+        try await s.on()
+        #expect(s.keeper.rescuedLeft() == 1)
+        await s.keeper.bringIn()
+        #expect(s.keeper.lastCopy?.total == 1)
+        #expect(s.files.count == 1 && s.localMedia.file("g1", "1", .photo) != nil, "still shown from where it was rescued to")
+        s.hidden = nil
+        #expect(s.keeper.rescuedLeft() == 0)
+        await s.keeper.bringIn()
+        #expect(s.files.count == 1)
+    }
+
+    @Test func aChatHiddenMeanwhileIsNotBroughtIn() async throws {
+        let s = try Scene(); defer { s.end() }
+        try await rescued(s, extra: 20)
+        try await s.on()
+        let work = Task { await s.keeper.bringIn() }
+        while (s.keeper.copying?.done ?? 0) < 2 { await Task.yield() }
+        s.hidden = ["g1", "7"]
+        await work.value
+        #expect(s.files.count < 24)
+    }
+
+    @Test func bringingInCanBeCancelledAndContinued() async throws {
+        let s = try Scene(); defer { s.end() }
+        try await rescued(s, extra: 40)
+        try await s.on()
+        let work = Task { await s.keeper.bringIn() }
+        while (s.keeper.copying?.done ?? 0) < 3 { await Task.yield() }
+        s.keeper.cancelCopy()
+        await work.value
+        let kept = s.files.count
+        #expect(kept >= 3 && kept < 44 && s.keeper.copying == nil && s.keeper.rescuedLeft() == 44 - kept, "\(kept) \(s.keeper.rescuedLeft())")
+        #expect(inFolder(s, "7", "4", .file) || inFolder(s, "g1", "1", .photo) || kept > 0)
+        await s.keeper.bringIn()
+        #expect(s.files.count == 44 && s.keeper.rescuedLeft() == 0)
+    }
+
+    @Test func signingOutStopsBringingIn() async throws {
+        let s = try Scene(); defer { s.end() }
+        try await rescued(s, extra: 40)
+        try await s.on()
+        let work = Task { await s.keeper.bringIn() }
+        while (s.keeper.copying?.done ?? 0) < 3 { await Task.yield() }
+        s.keeper.clear()
+        await work.value
+        #expect(s.files.count < 44 && s.keeper.copying == nil && s.keeper.lastCopy == nil && s.keeper.counts == .init())
+    }
+
+    @Test func tooLittleSpaceIsSaidBeforeAnythingIsCopied() async throws {
+        let s = try Scene(); defer { s.end() }
+        try await rescued(s)
+        try await s.on()
+        s.keeper.freeSpace = { _ in MediaFolder.reserve + 10 }
+        await s.keeper.bringIn()
+        #expect(s.files.isEmpty && s.keeper.copyProblem == .noSpace)
+        let other = s.base.appendingPathComponent("other")
+        await s.keeper.change(to: other)
+        #expect(s.keeper.copyProblem == nil, "nothing is kept yet, so nothing needs space")
+    }
+
+    @Test func aRoundWaitsWhileFilesAreCopied() async throws {
+        let s = try Scene(); defer { s.end() }
+        try await rescued(s, extra: 20)
+        try await s.on()
+        let work = Task { await s.keeper.bringIn() }
+        while (s.keeper.copying?.done ?? 0) < 2 { await Task.yield() }
+        s.message("g1", 9); let file = try s.downloaded("g1", 9)
+        await s.keeper.pass()
+        await s.keeper.opened("g1", "9", .photo, file: file)
+        #expect(s.localMedia.file("g1", "9", .photo) == nil)
+        await work.value
+        await s.keeper.pass()
+        #expect(s.localMedia.file("g1", "9", .photo) != nil)
+    }
+
+    // MARK: Another folder
+
+    private func snapshot(_ url: URL) -> [String: Data] {
+        var all: [String: Data] = [:]
+        for case let name as String in FileManager.default.enumerator(atPath: url.path) ?? .init() {
+            if let data = FileManager.default.contents(atPath: url.path + "/" + name) { all[name] = data }
+        }
+        return all
+    }
+
+    @Test func theFolderCanBeChanged() async throws {
+        let s = try Scene(); defer { s.end() }
+        try await rescued(s)
+        try await s.on()
+        await s.keeper.bringIn()
+        let before = snapshot(s.folder), other = s.base.appendingPathComponent("Khác")
+        await s.keeper.change(to: other)
+        #expect(s.keeper.copyProblem == nil && s.keeper.lastCopy?.done == 4 && s.keeper.folder?.path == other.path && s.keeper.isOn)
+        #expect(snapshot(s.folder) == before, "the old folder is left as it is")
+        let now = snapshot(other).filter { !$0.key.hasSuffix(MediaFolder.markerName) }
+        #expect(now == before.filter { !$0.key.hasSuffix(MediaFolder.markerName) })
+        for (conv, id, kind) in [("g1", "1", LocalMedia.Kind.photo), ("g1", Scene.cli(3), .video), ("7", "4", .file)] { #expect(s.localMedia.file(conv, id, kind)?.path.precomposedStringWithCanonicalMapping.contains("/Khác/") == true) }
+        func dates(_ url: URL) -> [String: Int] {
+            snapshot(url).keys.filter { !$0.hasSuffix(MediaFolder.markerName) }.reduce(into: [:]) { all, name in
+                all[name] = ((try? FileManager.default.attributesOfItem(atPath: url.path + "/" + name))?[.modificationDate] as? Date).map { Int($0.timeIntervalSince1970) }
+            }
+        }
+        #expect(dates(other) == dates(s.folder) && dates(other).count == 4)
+        // New media goes there, the dates stayed, and back again makes no duplicates.
+        s.message("g1", 9); try s.downloaded("g1", 9)
+        await s.keeper.pass()
+        #expect(snapshot(other).count == before.count + 1 && snapshot(s.folder) == before)
+        await s.keeper.change(to: s.folder)
+        #expect(s.keeper.copyProblem == nil && inFolder(s, "g1", "9", .photo) && snapshot(s.folder).count == before.count + 1, "\(snapshot(s.folder).keys.sorted())")
+        // And after a restart.
+        s.keeper.clear(); s.keeper.use(account: "1")
+        #expect(inFolder(s, "g1", "9", .photo) && inFolder(s, "g1", "1", .photo))
+    }
+
+    @Test func aChangeThatIsCancelledKeepsTheOldFolder() async throws {
+        let s = try Scene(); defer { s.end() }
+        try await rescued(s, extra: 40)
+        try await s.on()
+        await s.keeper.bringIn()
+        let other = s.base.appendingPathComponent("other")
+        let work = Task { await s.keeper.change(to: other) }
+        while (s.keeper.copying?.done ?? 0) < 3 { await Task.yield() }
+        s.keeper.cancelCopy()
+        await work.value
+        #expect(s.keeper.folder?.path == s.folder.path && inFolder(s, "g1", "1", .photo) && s.keeper.isOn)
+        let part = snapshot(other).count
+        #expect(part > 1 && part < 45)
+        s.keeper.clear(); s.keeper.use(account: "1")
+        #expect(s.keeper.folder?.path == s.folder.path)
+        await s.keeper.change(to: other)
+        #expect(snapshot(other).count == 45 && s.keeper.folder?.path == other.path)
+    }
+
+    @Test func aChangeIsRefusedWhereItWouldLoseOrMixFiles() async throws {
+        let s = try Scene(); defer { s.end() }
+        try await rescued(s)
+        try await s.on()
+        await s.keeper.bringIn()
+        let used = s.base.appendingPathComponent("used")
+        try FileManager.default.createDirectory(at: used, withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: used.appendingPathComponent("mine.txt"))
+        await s.keeper.change(to: used)
+        #expect(s.keeper.copyProblem == .notEmpty && snapshot(used).count == 1)
+        let foreign = s.base.appendingPathComponent("foreign")
+        _ = try MediaFolder.create(at: foreign, account: "2")
+        await s.keeper.change(to: foreign)
+        #expect(s.keeper.copyProblem == .notOurs && snapshot(foreign).count == 1)
+        // Inside the old one it would be copied into itself.
+        let inside = s.folder.appendingPathComponent("inside")
+        await s.keeper.change(to: inside)
+        #expect(s.keeper.copyProblem == .notOurs && !FileManager.default.fileExists(atPath: inside.path))
+        s.keeper.freeSpace = { _ in MediaFolder.reserve + 10 }
+        let small = s.base.appendingPathComponent("small")
+        await s.keeper.change(to: small)
+        #expect(s.keeper.copyProblem == .noSpace && !FileManager.default.fileExists(atPath: small.path), "refused before anything is made there")
+        #expect(s.keeper.folder?.path == s.folder.path && inFolder(s, "g1", "1", .photo))
+    }
+
+    @Test func aChangeNeedsTheOldFolder() async throws {
+        let s = try Scene(); defer { s.end() }
+        try await rescued(s)
+        try await s.on()
+        await s.keeper.bringIn()
+        try FileManager.default.moveItem(at: s.folder, to: s.base.appendingPathComponent("away"))
+        let other = s.base.appendingPathComponent("other")
+        await s.keeper.change(to: other)
+        #expect(s.keeper.copyProblem == .missing && s.keeper.folder?.path == s.folder.path && !FileManager.default.fileExists(atPath: other.path))
+    }
+
+    /// What cannot be copied (a damaged disk, data only in the cloud) must not be left behind unsaid.
+    @Test func aChangeThatCannotCopyEverythingDoesNotSwitch() async throws {
+        let s = try Scene(); defer { s.end() }
+        try await rescued(s)
+        try await s.on()
+        await s.keeper.bringIn()
+        let file = try #require(s.localMedia.file("g1", "1", .photo))
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
+        await s.keeper.change(to: s.base.appendingPathComponent("other"))
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path)
+        #expect(s.keeper.folder?.path == s.folder.path && s.keeper.lastCopy?.failed == 1 && s.keeper.copyProblem == .incomplete)
+        // A file the user deleted from the folder holds nothing up.
+        try FileManager.default.removeItem(at: file)
+        await s.keeper.change(to: s.base.appendingPathComponent("other"))
+        #expect(s.keeper.copyProblem == nil && s.keeper.folder?.lastPathComponent == "other")
+    }
+
+    @Test func aMovedFolderIsOnlySwitchedTo() async throws {
+        let s = try Scene(); defer { s.end() }
+        try await rescued(s)
+        try await s.on()
+        await s.keeper.bringIn()
+        let moved = s.base.appendingPathComponent("moved")
+        try FileManager.default.moveItem(at: s.folder, to: moved)
+        let same = await (s.keeper.isSameFolder(moved), s.keeper.isSameFolder(s.base))
+        #expect(same.0 && !same.1)
+        let other = s.base.appendingPathComponent("other")
+        _ = try MediaFolder.create(at: other, account: "1")
+        let another = await s.keeper.isSameFolder(other)
+        #expect(!another, "this account's, but another one")
+    }
+
+    /// Calls `body` whenever the progress is about to change.
+    private func watch(_ s: Scene, _ body: @escaping @MainActor (MediaKeeper.Copy) -> Void) {
+        withObservationTracking { _ = s.keeper.copying } onChange: { [self] in
+            MainActor.assumeIsolated {
+                if let copy = s.keeper.copying { body(copy) }
+                watch(s, body)
+            }
+        }
+    }
+
+    @Test func stoppedAtTheLastFileItDoesNotSwitch() async throws {
+        let s = try Scene(); defer { s.end() }
+        try await rescued(s)
+        try await s.on()
+        await s.keeper.bringIn()
+        watch(s) { if $0.total == 4, $0.done == 3 { s.keeper.cancelCopy() } }
+        await s.keeper.change(to: s.base.appendingPathComponent("other"))
+        #expect(s.keeper.lastCopy?.done == 4 && s.keeper.folder?.path == s.folder.path && inFolder(s, "g1", "1", .photo))
+    }
+
+    @Test func aLinkInTheFolderIsNotFollowedWhenItIsCopied() async throws {
+        let s = try Scene(); defer { s.end() }
+        try await rescued(s)
+        try await s.on()
+        await s.keeper.bringIn()
+        let chat = try #require(try FileManager.default.contentsOfDirectory(atPath: s.folder.path).first { $0.precomposedStringWithCanonicalMapping == "Gia đình" })
+        let away = s.base.appendingPathComponent("away"), dir = s.folder.appendingPathComponent(chat)
+        try FileManager.default.moveItem(at: dir, to: away)
+        try FileManager.default.createSymbolicLink(at: dir, withDestinationURL: away)
+        let other = s.base.appendingPathComponent("other")
+        await s.keeper.change(to: other)
+        #expect(s.keeper.copyProblem == .incomplete && s.keeper.lastCopy?.failed == 3 && snapshot(other).count == 2 && s.keeper.folder?.path == s.folder.path)
+    }
+
+    /// The name is taken there by something else: the file gets another name, and is still found.
+    @Test func aNameTakenInTheNewFolderIsFollowed() async throws {
+        let s = try Scene(); defer { s.end() }
+        try await rescued(s)
+        try await s.on()
+        await s.keeper.bringIn()
+        let file = try #require(s.localMedia.file("g1", "1", .photo)), path = file.pathComponents.suffix(3)
+        let other = s.base.appendingPathComponent("other")
+        _ = try MediaFolder.create(at: other, account: "1")
+        let there = other.appendingPathComponent(path.joined(separator: "/"))
+        try FileManager.default.createDirectory(at: there.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("someone's".utf8).write(to: there)
+        await s.keeper.change(to: other)
+        #expect(s.keeper.copyProblem == nil && content(s, "g1", "1", .photo) == Scene.jpeg + Data("a".utf8) && content(s, "g1", Scene.cli(1), .photo) == Scene.jpeg + Data("a".utf8))
+        #expect(try Data(contentsOf: there) == Data("someone's".utf8))
+        s.keeper.clear(); s.keeper.use(account: "1")
+        #expect(content(s, "g1", "1", .photo) == Scene.jpeg + Data("a".utf8))
+    }
+
+    @Test func copyingWaitsForTheRoundUnderWay() async throws {
+        let s = try Scene(); defer { s.end() }
+        try await rescued(s)
+        for id in 200...230 { s.message("g1", id); try s.downloaded("g1", id) }
+        try await s.on()
+        let round = Task { await s.keeper.pass() }
+        while s.keeper.status != .working { await Task.yield() }
+        var mixed = false
+        watch(s) { if $0.total > 0, s.keeper.status == .working { mixed = true } }
+        await s.keeper.bringIn()
+        await round.value
+        #expect(!mixed && s.keeper.lastCopy?.done == 4 && s.files.count == 35, "\(s.files.count)")
+    }
+
+    private func permissions(_ root: URL, _ mode: Int) {
+        for case let url as URL in FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isDirectoryKey])! where url.hasDirectoryPath {
+            try? FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: url.path)
+        }
+    }
+
+    @Test func aFolderThatGoesAwayEndsTheCopy() async throws {
+        for gone in [true, false] {
+            let s = try Scene(); defer { s.end() }
+            try await rescued(s, extra: 40)
+            try await s.on()
+            watch(s) { copy in
+                guard copy.done == 3 else { return }
+                if gone { try? FileManager.default.moveItem(at: s.folder, to: s.base.appendingPathComponent("away")) } else {
+                    permissions(s.folder, 0o555)
+                }
+            }
+            await s.keeper.bringIn()
+            #expect(s.keeper.copyProblem == (gone ? .missing : .refused) && s.keeper.lastCopy?.failed == 0 && (s.keeper.lastCopy?.done ?? 99) < 10, "\(String(describing: s.keeper.lastCopy))")
+            permissions(s.base, 0o755)
+        }
+    }
+
+    @Test func noChatIdLeadsOutOfTheMessageFolder() throws {
+        let s = try Scene(); defer { s.end() }
+        s.message("x", 1)
+        try FileManager.default.moveItem(at: s.messages.appendingPathComponent("x.db"), to: s.messages.deletingLastPathComponent().appendingPathComponent("x.db"))
+        #expect(ZaloMedia.all(messages: s.messages, conv: "../x", account: "1").isEmpty)
+    }
+}
+
+/// Files whose data a cloud app has removed from the Mac come back when they are read, or never.
+@Suite(.serialized) @MainActor struct StreamedMediaTests {
+    @Test func aFileThatDoesNotComeIsGivenUpOnAndLeftOutForAWhile() async throws {
+        let base = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("olaz-streamed-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: base); MediaLoader.localMediaRoots = []; LocalMedia.forgetUnavailable() }
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        let stuck = base.appendingPathComponent("stuck.jpg"), fine = base.appendingPathComponent("fine.jpg")
+        #expect(mkfifo(stuck.path, 0o644) == 0)         // reading it waits for a writer that never comes
+        try Data("x".utf8).write(to: fine)
+        var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
+        MediaLoader.localMediaRoots = [String(cString: realpath(base.path, &buffer))]
+        let began = Date.now
+        await #expect(throws: (any Error).self) { try await MediaLoader.readLocal(stuck, limit: 0.3) }
+        #expect(Date.now.timeIntervalSince(began) < 3)
+        #expect(try await MediaLoader.readLocal(fine, limit: 5) == Data("x".utf8))
+        // The official client is asked instead, for a while.
+        #expect(LocalMedia.isUnavailable(stuck) && !LocalMedia.isUnavailable(fine))
+        #expect(!LocalMedia.isUnavailable(stuck, now: .now.addingTimeInterval(120)))
+        // The way the app reads it, and not through a link.
+        MediaLoader.localLimit = 0.3
+        defer { MediaLoader.localLimit = 15 }
+        LocalMedia.forgetUnavailable()
+        await #expect(throws: (any Error).self) { try await MediaLoader.shared.data(for: stuck) }
+        #expect(LocalMedia.isUnavailable(stuck))
+        let link = base.appendingPathComponent("link.jpg")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: fine)
+        await #expect(throws: (any Error).self) { try await MediaLoader.readLocal(link, limit: 5) }
+        // Ends the read that waits.
+        let fd = open(stuck.path, O_WRONLY | O_NONBLOCK); if fd >= 0 { close(fd) }
+    }
+
+    @Test func anUnavailableFileIsNotOffered() async throws {
+        let s = try Scene(); defer { s.end(); LocalMedia.forgetUnavailable() }
+        s.message("g1", 1); try s.downloaded("g1", 1)
+        try await s.on()
+        await s.keeper.pass()
+        let file = try #require(s.localMedia.file("g1", "1", .photo))
+        LocalMedia.noteUnavailable(file)
+        #expect(s.localMedia.file("g1", "1", .photo) == nil)
+        LocalMedia.forgetUnavailable()
+        #expect(s.localMedia.file("g1", "1", .photo) != nil)
+    }
+}
+
 @Suite struct MediaPlaceTests {
     @Test func theSuggestionIsGoogleDriveOrDocuments() throws {
         let home = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("olaz-home-\(UUID())")
@@ -504,7 +928,11 @@ private final class Scene {
         #expect(MediaPlace.suggested(home: home).path == home.path + "/Documents/Zalo")
         let drive = home.appendingPathComponent("Library/CloudStorage/GoogleDrive-a@b.c")
         for name in [".shortcuts", "Drive của tôi"] { try FileManager.default.createDirectory(at: drive.appendingPathComponent(name), withIntermediateDirectories: true) }
+        let nextcloud = home.appendingPathComponent("Library/CloudStorage/Nextcloud-x")
+        try FileManager.default.createDirectory(at: nextcloud, withIntermediateDirectories: true)
         #expect(MediaPlace.suggested(home: home).path.precomposedStringWithCanonicalMapping == drive.path + "/Drive của tôi/Zalo")
+        try FileManager.default.removeItem(at: drive)
+        #expect(MediaPlace.suggested(home: home).path == nextcloud.path + "/Zalo", "Nextcloud when there is no Google Drive")
         #expect(MediaPlace.cloud(drive.appendingPathComponent("x"), home: home) == "Google Drive")
         #expect(MediaPlace.cloud(home.appendingPathComponent("Library/CloudStorage/Nextcloud-x/y"), home: home) == "Nextcloud")
         #expect(MediaPlace.cloud(home.appendingPathComponent("Pictures/Zalo"), home: home) == nil)
