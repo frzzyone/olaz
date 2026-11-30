@@ -202,3 +202,64 @@ import SwiftUI
         #expect(f.view.string == " z")
     }
 }
+
+// MARK: - Screenshots
+
+@MainActor @Suite struct ScreenshotPasteboardTests {
+    private func png(_ color: NSColor) throws -> Data {
+        let rep = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 2, pixelsHigh: 2, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                                                isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        rep.setColor(color, atX: 0, y: 0)
+        return try #require(rep.representation(using: .png, properties: [:]))
+    }
+
+    @Test func onlyWhatTheCaptureWroteIsSent() throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let before = try png(.red), shot = try png(.blue)
+        board.clearContents()
+        board.setData(before, forType: .png)
+        let capture = ScreenCapture(executable: URL(fileURLWithPath: "/usr/bin/false"), pasteboard: board)
+        capture.begin(in: "c1")
+        #expect(capture.shot() == nil, "the picture that was there before is not the screenshot")
+        board.clearContents()
+        board.setData(shot, forType: .png)
+        #expect(capture.shot() == shot)
+        // The next capture starts over: the last shot is an old picture to it.
+        capture.begin(in: "c1")
+        #expect(capture.shot() == nil)
+    }
+
+    /// An answer that comes when no capture runs (late, or a second one) sends nothing, whatever was copied since.
+    @Test func answersOutsideACaptureAreIgnored() throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let capture = ScreenCapture(executable: URL(fileURLWithPath: "/usr/bin/false"), pasteboard: board)
+        board.clearContents()
+        board.setData(try png(.red), forType: .png)
+        var outcomes = 0
+        capture.onOutcome = { _ in outcomes += 1 }
+        for command in ["cap:acceptScrs", "cap:send2meScrs", "cap:forwardScrs"] {
+            capture.handle(ScreenCapture.Frame(id: 1, command: command, data: "/etc/hosts"))
+        }
+        #expect(outcomes == 0)
+    }
+
+    /// The whole answer path: "Gửi" from a tool that wrote nothing sends nothing and says so.
+    @Test func anEmptyCaptureSendsNothing() throws {
+        _ = NSApplication.shared
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        board.clearContents()
+        board.setData(try png(.red), forType: .png)
+        let capture = ScreenCapture(executable: URL(fileURLWithPath: "/usr/bin/false"), pasteboard: board)
+        for command in ["cap:acceptScrs", "cap:send2meScrs", "cap:forwardScrs"] {
+            var outcomes: [ScreenCapture.Outcome] = []
+            capture.onOutcome = { outcomes.append($0) }
+            capture.begin(in: "c1")
+            capture.handle(ScreenCapture.Frame(id: 1, command: command, data: nil))
+            #expect(outcomes.count == 1)
+            guard case .failed(_, "c1")? = outcomes.first else { Issue.record("\(command) sent the old picture"); continue }
+        }
+    }
+}

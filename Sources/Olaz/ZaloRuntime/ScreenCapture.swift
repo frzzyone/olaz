@@ -39,6 +39,9 @@ final class ScreenCapture {
     private var buffer = ""
     /// The conversation of the running capture; nil while idle.
     private var conversationId: String?
+    private let pasteboard: NSPasteboard
+    /// The pasteboard as it was when the capture began: what it held then is not the shot.
+    private var pasteboardBefore = 0
     private var hidOlaz = false
     private var terminationObserver: NSObjectProtocol?
 
@@ -47,7 +50,9 @@ final class ScreenCapture {
     }
 
     init(executable: URL = ScreenCapture.helperExecutable(),
-         logDirectory: URL = ZaloPlatform.defaultUserData.deletingLastPathComponent().appendingPathComponent("logs/capture", isDirectory: true)) {
+         logDirectory: URL = ZaloPlatform.defaultUserData.deletingLastPathComponent().appendingPathComponent("logs/capture", isDirectory: true),
+         pasteboard: NSPasteboard = .general) {
+        self.pasteboard = pasteboard
         self.executable = executable
         self.logDirectory = logDirectory
         // Main's `stop()`: the tool does not outlive the app.
@@ -78,7 +83,7 @@ final class ScreenCapture {
             onOutcome?(.failed("Không mở được công cụ chụp màn hình.", conversationId: conversationId))
             return
         }
-        self.conversationId = conversationId
+        begin(in: conversationId)
         let request: [String: Any] = [
             "cmd": "zalo:capture",
             "data": ["language": "_vn", "enableSend2Me": 1, "enableAccept": 1,
@@ -95,6 +100,11 @@ final class ScreenCapture {
                 self?.send(request)
             }
         }
+    }
+
+    func begin(in conversationId: String) {
+        pasteboardBefore = pasteboard.changeCount
+        self.conversationId = conversationId
     }
 
     func shutdown() {
@@ -194,8 +204,10 @@ final class ScreenCapture {
         }
     }
 
-    private func handle(_ frame: Frame) {
+    func handle(_ frame: Frame) {
         let conversation = conversationId ?? ""
+        // A shot answers a running capture: without one there is no conversation it was taken for, and no telling whose picture it is.
+        if !isCapturing, ["cap:acceptScrs", "cap:send2meScrs", "cap:forwardScrs"].contains(frame.command) { return }
         switch frame.command {
         case "cap:acceptScrs":
             deliver { .send($0, conversationId: conversation) }
@@ -236,12 +248,15 @@ final class ScreenCapture {
     private func deliver(_ outcome: (URL) -> Outcome) {
         let conversation = conversationId ?? ""
         finish()
-        guard let png = Self.clipboardPNG(), let url = Self.writeShot(png) else {
+        guard let png = shot(), let url = Self.writeShot(png) else {
             onOutcome?(.failed("Không lấy được ảnh chụp màn hình. Hãy thử lại.", conversationId: conversation))   // STR_TOAST_ERROR
             return
         }
         onOutcome?(outcome(url))
     }
+
+    /// The shot, only if something was put on the pasteboard since the capture began.
+    func shot() -> Data? { pasteboard.changeCount == pasteboardBefore ? nil : Self.clipboardPNG(pasteboard) }
 
     /// Ends the running capture and brings Olaz back (main's restore + `bringOnTop`).
     private func finish() {
