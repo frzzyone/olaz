@@ -334,7 +334,8 @@ import JavaScriptCore
 
 @Suite struct ConversationActionsAdapterTests {
     /// Fake page: only the hidden-chat manager and the config exist, so the adapter can only post the early `{hidden}` shape.
-    private func harness(store: Bool, cfg: String, stored: Bool) -> JSContext {
+    /// `key`: the saved hidden-chat record in the store, the signed-in account being `u`.
+    private func harness(store: Bool, cfg: String, stored: Bool, key: String = "u_data_config_hidden_chat") -> JSContext {
         let ctx = JSContext()!
         ctx.exceptionHandler = { _, e in Issue.record("JS: \(String(describing: e))") }
         ctx.evaluateScript("""
@@ -344,8 +345,10 @@ import JavaScriptCore
         var setTimeout = function (f, ms) { __timers.push({ f: f, at: __now + (ms || 0) }); return __timers.length; };
         var clearTimeout = function () {}; var setInterval = function () { return 0; };
         function __pump(step) { __now += step; var due = __timers.filter(function (t) { return t.at <= __now; }); __timers = __timers.filter(function (t) { return t.at > __now; }); due.forEach(function (t) { t.f(); }); }
-        var localStorage = { _k: \(stored ? "['u_data_config_hidden_chat']" : "[]"), get length() { return this._k.length; }, key: function (i) { return this._k[i]; } };
+        var localStorage = { _k: \(stored ? "['\(key)']" : "[]"), get length() { return this._k.length; }, key: function (i) { return this._k[i]; } };
         window.webkit = { messageHandlers: { zstate: { postMessage: function (m) { posts.push(m); } }, zlog: { postMessage: function () {} } } };
+        var user = { userId: 'u' };
+        window.__zaloStore = { getState: function () { return { user: user }; } };
         var manager = {
           _handleSucess: function () {},
           getUidsHiddenChat: function () { return \(store ? "['g77']" : "null"); },
@@ -404,6 +407,50 @@ import JavaScriptCore
         #expect(posts(ctx) >= 1)
         #expect(ctx.evaluateScript("fetchAsked")!.toInt32() == 0)
         #expect(ctx.evaluateScript("typeof posts[0].convActions.epoch")!.toString() == "number")
+    }
+
+    /// Another account's record (also one whose id merely ends like ours) says nothing about this account: unknown, and the list is asked for.
+    @Test(arguments: ["a_data_config_hidden_chat", "xu_data_config_hidden_chat", "_data_config_hidden_chat"])
+    func anotherAccountsRecordIsIgnored(_ key: String) {
+        let ctx = harness(store: true, cfg: "true", stored: true, key: key)
+        load(ctx)
+        ctx.evaluateScript("__pump(1000); window.__zaloConvActions.republish();")
+        #expect(posts(ctx) == 0)
+        #expect(ctx.evaluateScript("fetchAsked")!.toInt32() == 1)
+        ctx.evaluateScript("manager._handleSucess({}); __pump(1000);")
+        #expect(posts(ctx) == 1)
+    }
+
+    @Test func noAccountMeansNothingIsKnown() {
+        let ctx = harness(store: true, cfg: "true", stored: true)
+        ctx.evaluateScript("user = {};")
+        load(ctx)
+        ctx.evaluateScript("__pump(1000); window.__zaloConvActions.republish(); manager._handleSucess({}); __pump(1000);")
+        #expect(posts(ctx) == 0)
+    }
+
+    /// A list fetched for one account does not make the next one's known.
+    @Test func aFetchedListBelongsToItsAccount() {
+        let ctx = harness(store: true, cfg: "true", stored: false)
+        load(ctx)
+        ctx.evaluateScript("__pump(1000); manager._handleSucess({}); __pump(1000);")
+        #expect(posts(ctx) == 1)
+        ctx.evaluateScript("user = { userId: 'v' }; window.__zaloConvActions.republish();")
+        #expect(posts(ctx) == 1 && ctx.evaluateScript("fetchAsked")!.toInt32() == 2)
+    }
+
+    /// A fetch that failed is asked again, ever more slowly: a stale record no longer stands in for it.
+    @Test func aFailedFetchIsAskedAgainWithBackoff() {
+        let ctx = harness(store: true, cfg: "true", stored: false)
+        load(ctx)
+        let asked = { (seconds: Int) -> Int32 in
+            ctx.evaluateScript("__now += \(seconds) * 1000; window.__zaloConvActions.republish(); window.__zaloConvActions.republish();")
+            return ctx.evaluateScript("fetchAsked")!.toInt32()
+        }
+        #expect(asked(0) == 1 && asked(9) == 1 && asked(2) == 2 && asked(15) == 2 && asked(6) == 3 && asked(41) == 4)
+        // Never slower than every five minutes.
+        #expect(asked(86400) == 5 && asked(86400) == 6 && asked(86400) == 7 && asked(299) == 7 && asked(2) == 8)
+        #expect(posts(ctx) == 0)
     }
 
     @Test func featureOffIsKnownImmediately() {
