@@ -210,70 +210,74 @@ import SwiftUI
             window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
             window.contentView = NSHostingView(rootView: Pane(stage: stage).environment(engine).environment(ShellModel()))
-            settle()
         }
-        func settle() { for _ in 0..<8 { window.contentView?.layoutSubtreeIfNeeded(); RunLoop.main.run(until: Date().addingTimeInterval(0.02)) } }
-        func show(_ id: String?) { stage.id = id; settle() }
+        /// Yields the main actor between passes: other suites wait on it too.
+        func settle() async { for _ in 0..<8 { window.contentView?.layoutSubtreeIfNeeded(); try? await Task.sleep(for: .milliseconds(15)) } }
+        func show(_ id: String?) async { stage.id = id; await settle() }
         var field: ComposerTextView.FieldTextView? {
             func find(_ view: NSView) -> ComposerTextView.FieldTextView? {
                 (view as? ComposerTextView.FieldTextView) ?? view.subviews.lazy.compactMap(find).first
             }
             return window.contentView.flatMap(find)
         }
-        func type(_ text: String) { field?.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0)); settle() }
+        func type(_ text: String) async { field?.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0)); await settle() }
     }
 
-    @Test func draftsSurviveSwitching() throws {
+    @Test func draftsSurviveSwitching() async throws {
         let host = Host()
+        await host.settle()
         try #require(host.field != nil)
-        host.type("chào An")
-        host.show("c2")
+        await host.type("chào An")
+        await host.show("c2")
         #expect(host.field?.string == "")
-        host.type("khác")
-        host.show(nil)
-        host.show("c1")
+        await host.type("khác")
+        await host.show(nil)
+        await host.show("c1")
         #expect(host.field?.string == "chào An")
-        host.show("c2")
+        await host.show("c2")
         #expect(host.field?.string == "khác")
         // Emptied: nothing comes back.
         host.field?.selectAll(nil)
-        host.type("")
-        host.show("c1"); host.show("c2")
+        await host.type("")
+        await host.show("c1"); await host.show("c2")
         #expect(host.field?.string == "")
     }
 
-    @Test func mentionsComeBackWithTheirText() throws {
+    @Test func mentionsComeBackWithTheirText() async throws {
         let host = Host()
+        await host.settle()
         host.engine.failedDrafts.saved.keep(ComposerDraft(text: "chào @An nhé", mentions: [Mention(uid: "7", pos: 5, len: 3)]), for: "c2")
-        host.show("c2")
+        await host.show("c2")
         #expect(host.field?.string == "chào @An nhé")
         try #require((host.field?.string ?? "").count == 12)
         let token = host.field?.textStorage?.attribute(.zaloMention, at: 6, effectiveRange: nil) as? MentionToken
         #expect(token?.uid == "7")
     }
 
-    @Test func aSentTextDoesNotComeBack() throws {
+    @Test func aSentTextDoesNotComeBack() async throws {
         let host = Host()
-        host.type("chào")
+        await host.settle()
+        await host.type("chào")
         host.engine.failedDrafts.stash(ComposerDraft(text: "cũ"), for: "c1", silent: true)   // a failed send returns into the open composer (no alert: the window is off screen)
-        host.settle()
+        await host.settle()
         #expect(host.field?.string == "chào\ncũ")
-        host.show("c2"); host.show("c1")
+        await host.show("c2"); await host.show("c1")
         #expect(host.field?.string == "chào\ncũ", "kept once, not appended again")
     }
 
-    @Test func logoutForgetsEverythingAlsoWhatIsStillOnScreen() throws {
+    @Test func logoutForgetsEverythingAlsoWhatIsStillOnScreen() async throws {
         let host = Host()
-        host.type("bí mật")
-        host.show("c2")
-        host.type("đang gõ")
+        await host.settle()
+        await host.type("bí mật")
+        await host.show("c2")
+        await host.type("đang gõ")
         host.engine.resetDrafts()
         // The pane of the previous account goes away only after the reset: what it holds must not be kept for the next one.
-        host.type(" thêm")
-        host.show(nil)
-        host.show("c1")
+        await host.type(" thêm")
+        await host.show(nil)
+        await host.show("c1")
         #expect(host.field?.string == "")
-        host.show("c2")
+        await host.show("c2")
         #expect(host.field?.string == "")
     }
 

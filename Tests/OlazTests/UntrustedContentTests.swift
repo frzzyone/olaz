@@ -268,7 +268,7 @@ import SwiftUI
 
 @Suite(.serialized) @MainActor struct MessageTourAnchorTests {
     /// Outside the tour the newest row carries no anchor: its appear / disappear hooks fed an endless layout loop when an album arrived.
-    @Test func theNewestRowIsAnAnchorOnlyDuringItsStep() {
+    @Test func theNewestRowIsAnAnchorOnlyDuringItsStep() async {
         let registry = TourAnchorRegistry(), shell = ShellModel()
         let message = ChatMessage(id: "1", conversationId: "c1", senderId: "u", senderName: "An", senderAvatar: nil, isMine: false, kind: .text, text: "x",
                                   date: Date(timeIntervalSince1970: 1.7e9), status: .sent, quote: nil, reactions: [], isE2EE: false)
@@ -281,16 +281,16 @@ import SwiftUI
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 200), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
-        func anchored() -> Bool {
-            for _ in 0..<6 { host.layoutSubtreeIfNeeded(); RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+        func anchored() async -> Bool {
+            for _ in 0..<8 { host.layoutSubtreeIfNeeded(); try? await Task.sleep(for: .milliseconds(15)) }
             return registry.count(of: .message) > 1
         }
-        #expect(!anchored())
+        #expect(await !anchored())
         shell.tour = .search
-        #expect(!anchored())
+        #expect(await !anchored())
         shell.tour = .message
-        #expect(anchored())
+        #expect(await anchored())
         shell.tour = nil
-        #expect(!anchored())
+        #expect(await !anchored())
     }
 }
