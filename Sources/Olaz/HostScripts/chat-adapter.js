@@ -1339,7 +1339,8 @@
       if (conv && track.id === convId && (!cc || cc.convId !== convId) && repairController(convId)) cc = controller();
       if (!conv || !cc || cc.convId !== convId || track.id !== convId) { diag('loadMore: conversation not open'); return; }
       const loading = () => { const ml = (convOf(convId) || {}).msgList || {}; return !!(ml.isLoadingMessageTop || ml.isLoadingMessage); };
-      if (loading()) return;
+      await waitFor(() => !loading(), 5000);   // below the list's own limit of 6 s
+      if (loading() || track.id !== convId) return;
       const count = () => ((convOf(convId) || {}).messages || []).length;
       const before = count();
       let loaded = null;

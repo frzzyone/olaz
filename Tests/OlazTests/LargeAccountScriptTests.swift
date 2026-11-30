@@ -75,6 +75,31 @@ var webkit = { messageHandlers: { zstate: { postMessage: function (s) { posts.pu
         #expect(h.text("JSON.stringify(posts.map(function (p) { return p.chat.removed; }))") == #"[["902"]]"#)
     }
 
+    @Test func olderMessagesWaitForTheOfficialLoader() {
+        let h = harness()
+        _ = h.runUntilSettled("open", "window.__zaloChat.open('u2')", step: 200)
+        settle(h)
+        h.ctx.evaluateScript("""
+        var asked = 0, answered = false;
+        convs.u2.msgList.isLoadingMessageTop = true;
+        chat.chatboxController._loadMoreMessages = async function () { asked++; replace([text('899', 'u2')].concat(convs.u2.messages)); return [1]; };
+        window.__zaloChat.loadMore('u2').then(function () { answered = true; });
+        """)
+        settle(h)
+        #expect(h.number("asked") == 0, "the official client is loading")
+        h.ctx.evaluateScript("convs.u2 = Object.assign({}, convs.u2, { msgList: { hasMoreLocal: true } }); tick();")
+        h.pump(steps: 6, step: 200)
+        #expect(h.number("asked") == 1 && h.text("String(answered)") == "true")
+        // A chat that was closed meanwhile is not asked for.
+        h.ctx.evaluateScript("convs.u2.msgList.isLoadingMessageTop = true; window.__zaloChat.loadMore('u2');")
+        h.pump(steps: 2, step: 200)
+        h.ctx.evaluateScript("window.__zaloChat.close('u2');")
+        h.pump(steps: 2, step: 200)
+        h.ctx.evaluateScript("convs.u2.msgList.isLoadingMessageTop = false;")
+        h.pump(steps: 6, step: 200)
+        #expect(h.number("asked") == 1)
+    }
+
     @Test func reactionsElsewhereDoNotFlushTheOpenConversation() {
         let h = harness()
         _ = h.runUntilSettled("open", "window.__zaloChat.open('u2')", step: 200)
