@@ -48,9 +48,14 @@ final class SQLiteHost: @unchecked Sendable {
     /// JSON payloads (`[Any]`, rows) crossing the database queue; the values are never shared.
     struct Unchecked<T>: @unchecked Sendable { let value: T }
 
-    /// Schema-version handshake in flight for a database: later openers wait for it.
+    /// Schema-version handshake in flight for a database: later openers wait for it. Guarded by `lock`.
     private final class Migration {
-        var waiters: [CheckedContinuation<Void, Never>] = []
+        /// The page (its bridge) that was told to migrate. The handshake ends when that page reports `migrated` or goes
+        /// away (`pageEnded`), never on a timer: a large database takes minutes, and a second migrator would run into it.
+        let owner: ObjectIdentifier?
+        /// Resumed with nil ("look again") when the handshake ends.
+        var waiters: [CheckedContinuation<Int?, Never>] = []
+        init(owner: ObjectIdentifier?) { self.owner = owner }
     }
 
     let root: URL
@@ -59,6 +64,8 @@ final class SQLiteHost: @unchecked Sendable {
     private let connectLock = NSLock()
     private var connections: [String: Connection] = [:]
     private var migrations: [String: Migration] = [:]
+    /// Counts ended handshakes: a schema version read before one ended says nothing about the file now.
+    private var migrationsEnded = 0
 
     /// `root`: the directory that holds the database files (`<userData>/sqlite/_production`).
     init(root: URL) {
@@ -86,32 +93,65 @@ final class SQLiteHost: @unchecked Sendable {
     /// has (the official `null` version). `migrate` is true when the file is at another version and this caller must
     /// run the renderer's schema migration (`NEED-SCHEMA-MIGRATION`); it then calls `migrated(_:)`. A second opener
     /// during that time waits and gets `migrate: false`.
-    func open(_ fullname: String, requestedVersion: Int?, sessional: Bool) async throws -> (userVersion: Int, migrate: Bool) {
+    func open(_ fullname: String, requestedVersion: Int?, sessional: Bool, owner: ObjectIdentifier? = nil) async throws -> (userVersion: Int, migrate: Bool) {
         let name = sanitized(fullname)
-        let connection = try connect(name, sessional: sessional)
         while true {
-            let pending: Migration? = lock.withLock { migrations[name] }
-            guard let pending else { break }
-            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                lock.withLock { pending.waiters.append(continuation) }
+            let ended = await waitForMigration(name)
+            // After the wait: the connection from before it may have been closed meanwhile.
+            let connection = try connect(name, sessional: sessional)
+            let current = try await onQueue(connection) { c in try Self.userVersion(c.db) }
+            let requested = max(requestedVersion ?? current, 1)
+            guard current != requested else { return (current, false) }
+            // Another opener may have claimed the migration, or even finished it, while the version was read.
+            let claimed = lock.withLock {
+                guard migrations[name] == nil, migrationsEnded == ended else { return false }
+                migrations[name] = Migration(owner: owner)
+                return true
             }
+            if claimed { return (current, true) }
         }
-        let current = try await onQueue(connection) { c in try Self.userVersion(c.db) }
-        var requested = requestedVersion ?? current
-        requested = max(requested, 1)
-        guard current != requested else { return (current, false) }
-        lock.withLock { migrations[name] = Migration() }
-        return (current, true)
     }
 
-    /// The renderer finished (or failed) the schema migration started by `open`.
-    func migrated(_ fullname: String) {
-        let name = sanitized(fullname)
-        let waiters: [CheckedContinuation<Void, Never>] = lock.withLock {
-            let pending = migrations.removeValue(forKey: name)
-            return pending?.waiters ?? []
+    /// Suspends while a handshake for `name` is in flight; returns `migrationsEnded` as seen when none was.
+    private func waitForMigration(_ name: String) async -> Int {
+        while true {
+            let ended: Int? = await withCheckedContinuation { (continuation: CheckedContinuation<Int?, Never>) in
+                let free: Int? = lock.withLock {
+                    guard let pending = migrations[name] else { return migrationsEnded }
+                    pending.waiters.append(continuation)
+                    return nil
+                }
+                if let free { continuation.resume(returning: free) }
+            }
+            if let ended { return ended }
         }
-        waiters.forEach { $0.resume() }
+    }
+
+    /// Removes `name`'s handshake and returns its waiters, to resume outside the lock. Call with `lock` held.
+    private func endMigrationLocked(_ name: String) -> [CheckedContinuation<Int?, Never>] {
+        guard let pending = migrations.removeValue(forKey: name) else { return [] }
+        migrationsEnded += 1
+        return pending.waiters
+    }
+
+    /// The renderer finished (or failed) the schema migration started by `open`. With an `owner`, only the page that
+    /// was told to migrate ends it.
+    func migrated(_ fullname: String, owner: ObjectIdentifier? = nil) {
+        let name = sanitized(fullname)
+        let waiters: [CheckedContinuation<Int?, Never>] = lock.withLock {
+            if let owner, let claimed = migrations[name]?.owner, claimed != owner { return [] }
+            return endMigrationLocked(name)
+        }
+        waiters.forEach { $0.resume(returning: nil) }
+    }
+
+    /// The page behind `owner` is gone (navigation, reload after a crash, logout, its window closed): its `migrated`
+    /// will never come, so its handshakes end here and a waiting opener takes them over.
+    func pageEnded(_ owner: ObjectIdentifier) {
+        let waiters: [CheckedContinuation<Int?, Never>] = lock.withLock {
+            migrations.filter { $0.value.owner == owner }.keys.flatMap { endMigrationLocked($0) }
+        }
+        waiters.forEach { $0.resume(returning: nil) }
     }
 
     func close(_ fullname: String) async {
@@ -472,14 +512,16 @@ extension SQLiteHost {
     /// the bridge's value conversion (bytes as `{__bytes}`, nil as undefined).
     @MainActor
     func install(on bridge: ZaloBridge) {
+        // A migration belongs to the page behind this bridge (`ZaloMainProcess` reports its end with `pageEnded`).
+        let page = ObjectIdentifier(bridge)
         bridge.async("$znode.sqliteHost.open") { [self] args in
             guard let name = args.string(0) else { throw ZaloBridge.BridgeError(message: "open: missing fullname") }
             let version = (args.count > 1 ? args[1] as? NSNumber : nil)?.intValue
-            let result = try await open(name, requestedVersion: version, sessional: args.bool(2) ?? false)
+            let result = try await open(name, requestedVersion: version, sessional: args.bool(2) ?? false, owner: page)
             return ["userVersion": result.userVersion, "migrate": result.migrate]
         }
         bridge.async("$znode.sqliteHost.migrated") { [self] args in
-            if let name = args.string(0) { migrated(name) }
+            if let name = args.string(0) { migrated(name, owner: page) }
             return nil
         }
         bridge.async("$znode.sqliteHost.exec") { [self] args in

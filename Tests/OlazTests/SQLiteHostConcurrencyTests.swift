@@ -30,13 +30,20 @@ import SQLite3
         var id: ObjectIdentifier { ObjectIdentifier(self) }
     }
 
-    /// Whether `task` finishes within `seconds` (a hung task is left behind).
-    private func finishes<T: Sendable>(_ task: Task<T, Error>, within seconds: Double) async -> Bool {
-        let done = Counter()
-        Task { _ = try? await task.value; done.add() }
+    private final class Outcome<T: Sendable>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: Result<T, Error>?
+        func set(_ result: Result<T, Error>) { lock.withLock { stored = result } }
+        var result: Result<T, Error>? { lock.withLock { stored } }
+    }
+
+    /// The task's value, or nil when it has not finished within `seconds` (a hung task is left behind, not awaited).
+    private func value<T: Sendable>(of task: Task<T, Error>, within seconds: Double) async throws -> T? {
+        let outcome = Outcome<T>()
+        Task { outcome.set(await task.result) }
         let deadline = Date().addingTimeInterval(seconds)
-        while Date() < deadline, done.count == 0 { try? await Task.sleep(for: .milliseconds(20)) }
-        return done.count > 0
+        while Date() < deadline, outcome.result == nil { try? await Task.sleep(for: .milliseconds(20)) }
+        return try outcome.result?.get()
     }
 
     @Test func racingOpensOfANewDatabaseAllSucceed() async throws {
@@ -72,5 +79,66 @@ import SQLite3
             group.addTask { for _ in 0..<500 { await h.close("user/messages") } }
         }
         #expect(busy.count == 0)
+    }
+
+    @Test func onePageMigratesWhileTheOtherWaits() async throws {
+        var doubles = 0, failures = 0
+        for _ in 0..<100 {
+            let h = try host()
+            let migrating = Counter()
+            let page: @Sendable () async -> Bool = {
+                let me = Page()
+                do {
+                    let opened = try await h.open("user/messages", requestedVersion: 5, sessional: false, owner: me.id)
+                    guard opened.migrate else { return true }
+                    migrating.enter()
+                    try? await Task.sleep(for: .milliseconds(3))
+                    _ = try await h.run("user/messages", Self.statement("PRAGMA user_version = 5"))
+                    migrating.leave()
+                    h.migrated("user/messages", owner: me.id)
+                    return true
+                } catch { return false }
+            }
+            async let first = page(), second = page()
+            let results = await [first, second]
+            failures += results.filter { !$0 }.count
+            if migrating.peak > 1 { doubles += 1 }
+            await h.closeAll()
+        }
+        #expect(doubles == 0)
+        #expect(failures == 0)
+    }
+
+    @Test func aSlowMigrationIsNotTakenOverWhileItsPageLives() async throws {
+        let h = try host()
+        let slow = Page(), other = Page()
+        #expect(try await h.open("user/messages", requestedVersion: 5, sessional: false, owner: slow.id).migrate)
+        let waiting = Task { try await h.open("user/messages", requestedVersion: 5, sessional: false, owner: other.id) }
+        // Closing the database (another page's CLOSE_DB, a pool clean-up) is not the end of the migrating page either.
+        await h.close("user/messages")
+        await h.closeAll()
+        #expect(try await value(of: waiting, within: 2) == nil)
+        _ = try await h.run("user/messages", Self.statement("PRAGMA user_version = 5"))
+        // Another page's late `migrated` does not end it; the owner's does.
+        h.migrated("user/messages", owner: other.id)
+        #expect(try await value(of: waiting, within: 0.5) == nil)
+        h.migrated("user/messages", owner: slow.id)
+        let opened = try await value(of: waiting, within: 3)
+        #expect(opened?.userVersion == 5 && opened?.migrate == false)
+    }
+
+    @Test func aMigrationEndsWithItsPage() async throws {
+        let h = try host()
+        let dead = Page(), next = Page()
+        #expect(try await h.open("user/messages", requestedVersion: 5, sessional: false, owner: dead.id).migrate)
+        #expect(try await h.open("user/contacts", requestedVersion: 5, sessional: false, owner: dead.id).migrate)
+        let waiting = Task { try await h.open("user/messages", requestedVersion: 5, sessional: false, owner: next.id) }
+        try await Task.sleep(for: .milliseconds(100))
+        h.pageEnded(dead.id) // reload, crash, navigation, logout: `migrated` never comes
+        // The waiter takes the migration over, and a database nobody was waiting for is free again.
+        let taken = try await value(of: waiting, within: 3)
+        #expect(taken?.userVersion == 0 && taken?.migrate == true)
+        let later = Task { try await h.open("user/contacts", requestedVersion: 5, sessional: false, owner: next.id) }
+        #expect(try await value(of: later, within: 3)?.migrate == true)
     }
 }

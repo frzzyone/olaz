@@ -171,6 +171,8 @@ final class ZaloMainProcess {
         worker.network.socketTrace = { log.write("sw-" + $0) }
         worker.onPageEvent = { [weak self, weak worker] event in
             log.write("sw-page \(event)")
+            // Also the reload after a WebContent crash: the page that was migrating is gone.
+            if case .startedLoading = event, let worker { self?.sqlite?.pageEnded(ObjectIdentifier(worker.bridge)) }
             if case .finishedLoading = event, let worker {
                 self?.sharedWorker.workerDidFinishLoad()
                 if let key = self?.viewerKey { worker.bridge.send("receive-viewerkey", [key]) }
@@ -211,6 +213,7 @@ final class ZaloMainProcess {
         dbClients.removeAll { $0.bridge == nil || $0.bridge === worker.bridge }
         scripts.removeAll { $0.bridge == nil || $0.bridge === worker.bridge }
         sharedWorker.resetWorker(worker.bridge)
+        sqlite?.pageEnded(ObjectIdentifier(worker.bridge))
         worker.shutdown()
         workerHost = nil
     }
@@ -247,6 +250,8 @@ final class ZaloMainProcess {
 
     /// Navigation callbacks from the host (did-start-loading / did-finish-load).
     func pageDidStartLoading() {
+        // Navigation, logout, or the reload after a WebContent crash: a migration this page was running will never report back.
+        if let host { sqlite?.pageEnded(ObjectIdentifier(host.bridge)) }
         host?.bridge.send("unload-zlog")
     }
 
