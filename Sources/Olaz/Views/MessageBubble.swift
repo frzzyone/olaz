@@ -56,7 +56,7 @@ enum ChatFormat {
         var out = AttributedString(s)
         if let detector {
             for match in detector.matches(in: s, range: NSRange(s.startIndex..., in: s)) {
-                guard let url = match.url, let r = Range(match.range, in: s),
+                guard let url = match.url, WebLink.isTextLink(url), let r = Range(match.range, in: s),
                       let range = Range<AttributedString.Index>(r, in: out) else { continue }
                 out[range].link = url
                 out[range].underlineStyle = .single
@@ -69,6 +69,15 @@ enum ChatFormat {
 
     /// URL scheme used for clickable @mentions (handled by `MessageRow`, never opened externally).
     static let mentionScheme = "zalomention"
+
+    enum LinkAction: Equatable { case open, mention(String), ignore }
+
+    /// What a click on a link in message text does. Checked again here: nothing but `linkified` may have made the link.
+    static func linkAction(_ url: URL) -> LinkAction {
+        guard url.scheme == mentionScheme else { return WebLink.isTextLink(url) ? .open : .ignore }
+        let uid = String(url.absoluteString.dropFirst(mentionScheme.count + 1))
+        return uid.isEmpty ? .ignore : .mention(uid)
+    }
 
     /// Link-detected text plus official @mention highlighting. Ranges are the message's
     /// `mentions` (UTF-16 offsets); a range that does not start with "@" is ignored.
@@ -106,6 +115,22 @@ enum ChatFormat {
 /// The brand color on a neutral surface, white on my tinted bubble (or the reverse with `onMine: !mine` for a control sitting on a white disc).
 private func brandStyle(onMine mine: Bool) -> AnyShapeStyle {
     mine ? AnyShapeStyle(Color.white) : AnyShapeStyle(TintShapeStyle())
+}
+
+/// For text whose links come from a message: web, mail and phone links open, a clicked @mention opens that member's 1-1 chat.
+struct MessageLinks: ViewModifier {
+    @Environment(ZaloEngine.self) private var engine
+
+    func body(content: Content) -> some View {
+        content.environment(\.openURL, OpenURLAction { url in
+            switch ChatFormat.linkAction(url) {
+            case .open: return .systemAction
+            case .mention(let uid): engine.navigationRequest = uid
+            case .ignore: break
+            }
+            return .handled
+        })
+    }
 }
 
 private extension View {
@@ -520,13 +545,7 @@ struct MessageRow: View {
                                     size: scaled(14), accent: ChatPalette.accent(accentStored)))
             .font(.system(size: scaled(14)))
             .fixedSize(horizontal: false, vertical: true)
-            .environment(\.openURL, OpenURLAction { url in
-                // A clicked @mention opens that member's 1-1 chat.
-                guard url.scheme == ChatFormat.mentionScheme else { return .systemAction }
-                let uid = String(url.absoluteString.dropFirst(ChatFormat.mentionScheme.count + 1))
-                if !uid.isEmpty { engine.navigationRequest = uid }
-                return .handled
-            })
+            .modifier(MessageLinks())
     }
 
     private var stickerPlaceholder: some View {
@@ -995,6 +1014,13 @@ private struct VoiceView: View {
     }
 }
 
+extension ShellOpenPolicy {
+    /// A received file: neither the name it is shown under nor the item itself may run code.
+    static func mayOpenReceived(_ file: URL, displayName: String) -> Bool {
+        !mayExecute(file, displayName: displayName) && mayOpen(file)
+    }
+}
+
 struct FileCard: View {
     let name: String
     let size: Int64
@@ -1010,11 +1036,11 @@ struct FileCard: View {
         Task {
             defer { downloading = false }
             guard let local = try? await MediaLoader.shared.localFile(for: url) else { return }
-            if ShellOpenPolicy.mayExecute(local, displayName: name) {
+            if ShellOpenPolicy.mayOpenReceived(local, displayName: name) {
+                NSWorkspace.shared.open(local)
+            } else {
                 NSWorkspace.shared.activateFileViewerSelecting([local])
                 note = "Đã mở trong Finder vì tệp có thể chạy mã"
-            } else {
-                NSWorkspace.shared.open(local)
             }
         }
     }

@@ -142,11 +142,11 @@ struct CloudPreviewSheet: View {
     /// Anything that could run code is revealed in Finder instead of opened (the name comes from the sender).
     private func openElsewhere(_ staged: URL?) {
         guard let staged else { return }
-        if ShellOpenPolicy.mayExecute(staged, displayName: item.displayName) {
+        if ShellOpenPolicy.mayOpenReceived(staged, displayName: item.displayName) {
+            NSWorkspace.shared.open(staged)
+        } else {
             NSWorkspace.shared.activateFileViewerSelecting([staged])
             note = "Đã mở trong Finder vì tệp có thể chạy mã"
-        } else {
-            NSWorkspace.shared.open(staged)
         }
     }
 }

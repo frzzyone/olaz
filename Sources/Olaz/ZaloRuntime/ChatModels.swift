@@ -647,6 +647,14 @@ enum WebLink {
         return url
     }
 
+    /// What text in a message may link to.
+    static func isTextLink(_ url: URL) -> Bool {
+        switch url.scheme?.lowercased() {
+        case "mailto", "tel": true
+        default: sanitized(url) != nil
+        }
+    }
+
     @MainActor static func open(_ url: URL?) {
         if let safe = sanitized(url) { NSWorkspace.shared.open(safe) }
     }

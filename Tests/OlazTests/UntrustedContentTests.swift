@@ -69,3 +69,55 @@ import SwiftUI
         #expect(birthday?["title"] as? String == "Hôm nay là sinh nhật của A$&B")
     }
 }
+
+// MARK: - Links
+
+@Suite struct MessageLinkTests {
+    private func links(_ text: AttributedString) -> [String] { text.runs.compactMap { $0.link?.absoluteString } }
+
+    @Test(arguments: ["smb://evil.example/share", "afp://evil.example/x", "nfs://evil.example/x", "cifs://evil.example/x", "ftp://evil.example/x",
+                      "file:///System/Applications/Calculator.app", "file://evil.example/share/x.app", "ssh://evil.example", "vnc://evil.example",
+                      "telnet://evil.example", "shortcuts://run-shortcut?name=x", "itms-services://?action=x", "vscode://a/b", "zoommtg://x.example/join",
+                      "facetime://123", "x-apple.systempreferences:com.apple.preference", "javascript:alert(1)", "zalomention:999", "SMB://evil.example/share"])
+    func otherSchemesStayTextAndOpenNothing(_ raw: String) throws {
+        #expect(links(ChatFormat.linkified("xem \(raw) nhé", mine: false)) == [])
+        #expect(links(ChatFormat.mentioned("@An \(raw)", mentions: [Mention(uid: "7", pos: 0, len: 3)], mine: false, myId: nil)) == ["zalomention:7"])
+        if let url = URL(string: raw), url.scheme != ChatFormat.mentionScheme { #expect(ChatFormat.linkAction(url) == .ignore) }
+    }
+
+    @Test(arguments: ["https://ok.example/a?b=1", "http://ok.example", "mailto:an@ok.example", "tel:0901234567"])
+    func plainLinksStayClickable(_ raw: String) throws {
+        #expect(links(ChatFormat.linkified("xem \(raw) nhé", mine: false)) == [raw])
+        #expect(ChatFormat.linkAction(try #require(URL(string: raw))) == .open)
+    }
+
+    @Test func bareDomainsAndMentions() throws {
+        #expect(links(ChatFormat.linkified("xem www.ok.example nhé", mine: true)) == ["http://www.ok.example"])
+        #expect(ChatFormat.linkAction(try #require(URL(string: "zalomention:g12"))) == .mention("g12"))
+        #expect(ChatFormat.linkAction(try #require(URL(string: "zalomention:"))) == .ignore)
+        // A web link without a host is not one.
+        #expect(ChatFormat.linkAction(try #require(URL(string: "https:///x"))) == .ignore)
+    }
+
+    /// Names, captions and titles reach `Text` inside interpolations: they must not be read as Markdown (which would make links).
+    @Test func interpolatedContentIsNotMarkdown() {
+        let name = "[bấm](smb://evil.example/x)"
+        #expect(Text("Trả lời \(name)")._resolveText(in: EnvironmentValues()) == "Trả lời " + name)
+    }
+
+    /// Received files are judged by what they are, not only by their name.
+    @Test func filesThatMayRunAreNotOpened() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let plain = dir.appendingPathComponent("a.txt"), program = dir.appendingPathComponent("b"), alias = dir.appendingPathComponent("c.txt")
+        try Data("x".utf8).write(to: plain)
+        try Data("x".utf8).write(to: program)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: program.path)
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: program)
+        #expect(ShellOpenPolicy.mayOpenReceived(plain, displayName: "báo cáo.txt"))
+        #expect(!ShellOpenPolicy.mayOpenReceived(plain, displayName: "a.command"))
+        #expect(!ShellOpenPolicy.mayOpenReceived(program, displayName: "ảnh"))
+        #expect(!ShellOpenPolicy.mayOpenReceived(alias, displayName: "c.txt"))
+    }
+}
