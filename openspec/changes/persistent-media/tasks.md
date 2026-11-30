@@ -8,8 +8,8 @@ Each test must be seen failing first. Writing, names, hidden chats and accounts 
 
 ## 2. Store
 
-- [ ] 2.1 Names and directories. Verify: table tests (separators, `..`, control characters, Unicode forms, case, length, equal names, renamed chat)
-- [ ] 2.2 Writer. Verify: tests with links at each level, taken names, a kill between steps, a full disk and another volume
+- [x] 2.1 Names and directories. Verify: table tests (separators, `..`, control characters, Unicode forms, case, length, equal names, renamed chat)
+- [x] 2.2 Writer. Verify: tests with links at each level, taken names, a kill between steps, a full disk and another volume
 - [ ] 2.3 Marker and folder states (missing, other, read-only, refused, moved, offloaded, low space). Verify: tests, and that no folder is ever created in place of a missing one
 - [ ] 2.4 Index format 2, reading format 1. Verify: migration test both ways, accounts, and the `local-media` tests unchanged
 
