@@ -358,6 +358,98 @@ struct NetworkHardeningTests {
         var all: [String: String?] = [:]
         func add(_ key: String, _ value: String?) { all[key] = .some(value) }
     }
+
+    // MARK: 3.7 Replay, cookies, timeouts, ports
+
+    @Test(arguments: ["GET", "HEAD", "POST", "PUT", "DELETE"])
+    func onlySafeRequestsAreRepeated(_ method: String) async throws {
+        let server = try await CountingServer()
+        let helper = try FakeHelper("if ($cmd eq 'REQ') { exit 0 }")
+        defer { helper.stop() }
+        let network = NetworkProxy(userAgent: "t")
+        network.fingerprint = helper.proxy
+        #expect(await helper.proxy.ready(seconds: 5))
+        let reply = await network.performHTTP(["method": method, "url": "http://127.0.0.1:\(server.port)/"])
+        #expect(helper.logged("REQ").count == 1)
+        if method == "GET" || method == "HEAD" {
+            #expect(reply["status"] as? Int == 200)
+            #expect(server.requests.count == 1)
+        } else {
+            #expect(reply["error"] != nil)
+            #expect(server.requests.isEmpty)
+        }
+    }
+
+    @Test func cookiesStayInTheirDomain() throws {
+        let host = try #require(URL(string: "https://a.chat.zalo.me/"))
+        for domain in ["a.chat.zalo.me", ".chat.zalo.me", "chat.zalo.me", "ZALO.me", ".zalo.me"] {
+            #expect(NetworkProxy.cookie(fromSetCookie: "k=v; Domain=\(domain)", url: host) != nil, "\(domain)")
+        }
+        for domain in ["other.me", "b.chat.zalo.me", "x.a.chat.zalo.me", "lo.me", "me", ".me", "zalo.me.evil.com", "."] {
+            #expect(NetworkProxy.cookie(fromSetCookie: "k=v; Domain=\(domain)", url: host) == nil, "\(domain)")
+        }
+        let evil = try #require(URL(string: "https://evil.com/"))
+        #expect(NetworkProxy.cookie(fromSetCookie: "zpw_sek=x; Domain=.zalo.me", url: evil) == nil)
+        let address = try #require(URL(string: "https://10.0.0.1/"))
+        #expect(NetworkProxy.cookie(fromSetCookie: "k=v; Domain=0.0.1", url: address) == nil)
+        #expect(NetworkProxy.cookie(fromSetCookie: "k=v", url: address) != nil)
+    }
+
+    /// The final response of a redirect sets cookies for its own host, not for the one first asked.
+    @Test func redirectedCookiesBelongToTheLastHost() async throws {
+        let name = "c" + UUID().uuidString.prefix(8)
+        let helper = try FakeHelper("""
+            if ($cmd eq 'REQ') { out('RES ' . $id . ' {"status":200,"url":"http://last.test/","headers":[["Set-Cookie","\(name)=1"]]}' . "\\n") }
+            """)
+        defer { helper.stop() }
+        let network = NetworkProxy(userAgent: "t")
+        network.fingerprint = helper.proxy
+        _ = await network.performHTTP(["method": "GET", "url": "http://first.test/"])
+        let cookies = (HTTPCookieStorage.shared.cookies ?? []).filter { $0.name == name }
+        defer { cookies.forEach(HTTPCookieStorage.shared.deleteCookie) }
+        #expect(cookies.map(\.domain) == ["last.test"])
+    }
+
+    @Test func timeoutsReachThePage() async throws {
+        let helper = try FakeHelper(#"if ($cmd eq 'REQ') { out("ERR $id {\"status\":0,\"error\":\"request: timeout: x\"}\n") }"#)
+        defer { helper.stop() }
+        let network = NetworkProxy(userAgent: "t")
+        network.fingerprint = helper.proxy
+        let reply = await network.performHTTP(["method": "GET", "url": "http://127.0.0.1:1/"])
+        #expect(reply["timedOut"] as? Bool == true)
+        do {
+            _ = try await loader(helper).localFile(for: URL(string: "https://127.0.0.1:1/f")!)
+            Issue.record("expected a timeout")
+        } catch {
+            guard case MediaLoader.LoadError.timedOut = error else { Issue.record("\(error)"); return }
+        }
+    }
+
+    /// Without a timeout from the page, a body gets the time a slow uplink needs; the page's own timeout is kept.
+    @Test func timeoutsSentToTheHelper() async throws {
+        let helper = try FakeHelper(#"if ($cmd eq 'REQ') { my ($t) = $rest =~ /"timeoutMs":(\d+)/; print $log "TIMEOUT $t\n"; out("RES $id {\"status\":200}\n") }"#)
+        defer { helper.stop() }
+        let network = NetworkProxy(userAgent: "t")
+        network.fingerprint = helper.proxy
+        let body: [String: Any] = ["kind": "base64", "data": Data(count: 1 << 20).base64EncodedString()]
+        for request: [String: Any] in [["timeout": 0], ["timeout": 5000], ["timeout": 0, "body": body], ["timeout": 5000, "body": body]] {
+            _ = await network.performHTTP(request.merging(["method": "POST", "url": "http://127.0.0.1:1/"]) { a, _ in a })
+        }
+        #expect(helper.logged("TIMEOUT") == ["TIMEOUT 60000", "TIMEOUT 5000", "TIMEOUT 124000", "TIMEOUT 5000"])
+    }
+
+    @Test(arguments: [0, 65536, 99999])
+    func impossiblePortsAreErrors(_ port: Int) async throws {
+        let url = try #require(URL(string: "https://a.zadn.vn:\(port)/x"))
+        let addresses = [try #require(IPv4Address("127.0.0.1"))]
+        await #expect(throws: PinnedHTTPSClient.ClientError.self) {
+            try await PinnedHTTPSClient.get(url, addresses: addresses, timeout: 2)
+        }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        await #expect(throws: PinnedHTTPSClient.ClientError.self) {
+            try await PinnedHTTPSClient.download(url, addresses: addresses, to: file, idleTimeout: 2)
+        }
+    }
 }
 
 /// 3.5: sockets belong to the page that opened them. A real web view, so WebKit decides when a page ends.

@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import WebKit
 import os
 
@@ -149,6 +150,10 @@ final class NetworkProxy: NSObject, WKScriptMessageHandlerWithReply {
         if let encoded = body["body"] as? [String: Any] {
             Self.apply(encoded, to: &request)
         }
+        // The page set no limit, and the helper's is for the whole exchange: allow a body to leave at 16 KB/s.
+        if (body["timeout"] as? NSNumber)?.doubleValue ?? 0 <= 0 {
+            request.timeoutInterval += Double(request.httpBody?.count ?? 0) / Double(16 << 10)
+        }
         Self.applyClientHeaders(to: &request)
 
         // The fingerprint helper first: Chromium 108's TLS + HTTP/2 instead of Apple's.
@@ -157,8 +162,12 @@ final class NetworkProxy: NSObject, WKScriptMessageHandlerWithReply {
         if await fingerprint.ready(seconds: 3) {
             do {
                 return try await performViaHelper(request: request, url: url)
-            } catch FingerprintProxy.Error.unavailable, FingerprintProxy.Error.connectionLost {
+            } catch FingerprintProxy.Error.unavailable {
                 netLog.error("fingerprint helper unavailable — this request uses URLSession")
+            } catch FingerprintProxy.Error.connectionLost(let reason) {
+                // The request may have reached the server.
+                guard ["GET", "HEAD"].contains(request.httpMethod?.uppercased()) else { return ["error": reason] }
+                netLog.error("fingerprint helper lost — this request uses URLSession")
             } catch FingerprintProxy.Error.tooLarge {
                 return ["error": "body too large"]
             } catch let FingerprintProxy.Error.requestFailed(message, status) {
@@ -223,7 +232,8 @@ final class NetworkProxy: NSObject, WKScriptMessageHandlerWithReply {
         helperRequest.headers = headers
 
         let response = try await fingerprint.perform(helperRequest)
-        Self.storeCookies(from: response.head.headers, url: url)
+        // The helper follows redirects: the headers are the last host's.
+        Self.storeCookies(from: response.head.headers, url: URL(string: response.head.url) ?? url)
         var responseHeaders: [String: String] = [:]
         for (name, value) in response.head.headers {
             responseHeaders[name.lowercased()] = value
@@ -288,6 +298,7 @@ final class NetworkProxy: NSObject, WKScriptMessageHandlerWithReply {
             let pieces = attribute.split(separator: "=", maxSplits: 1).map(String.init)
             switch pieces[0].lowercased() {
             case "domain" where pieces.count > 1 && !pieces[1].isEmpty:
+                guard domain(pieces[1], covers: url.host() ?? "") else { return nil }
                 // A leading dot is what makes a domain (not host-only) cookie.
                 properties[.domain] = pieces[1].hasPrefix(".") ? pieces[1] : "." + pieces[1]
             case "path" where pieces.count > 1 && !pieces[1].isEmpty:
@@ -312,6 +323,13 @@ final class NetworkProxy: NSObject, WKScriptMessageHandlerWithReply {
             }
         }
         return HTTPCookie(properties: properties)
+    }
+
+    /// The host itself or a parent domain of it, never a bare top level (RFC 6265 §5.3).
+    private static func domain(_ attribute: String, covers host: String) -> Bool {
+        let domain = attribute.lowercased().drop { $0 == "." }, host = host.lowercased()
+        if host == domain { return true }
+        return domain.contains(".") && host.hasSuffix("." + domain) && IPv4Address(host) == nil
     }
 
     private static let expiresFormats: [String] = [
