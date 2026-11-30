@@ -4,7 +4,7 @@ Each test must be seen failing first. Writing, names, hidden chats and accounts 
 
 ## 1. Facts
 
-- [ ] 1.1 (manual) In the live app: which ids album photos have in the chat, and whether rescued album photos show. Verify: recorded in design.md
+- [x] 1.1 (manual) In the live app: which ids album photos have in the chat, and whether rescued album photos show. Verify: recorded in design.md
 
 ## 2. Store
 

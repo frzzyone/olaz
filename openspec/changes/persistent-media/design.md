@@ -49,3 +49,7 @@ Off by default. Turning it on builds the new index and leaves the format 1 file 
 ## Open Questions
 
 - Pacing values, after a live week.
+
+## Album ids (task 1.1, checked live on 2026-11-30)
+
+Photos of an album reach the store as separate messages that share a `group_layout_id`, each with its own message id: 5 of 5 albums in the open chat, first photo included, and no `parentId#i` id among 4,220 items listed from 16 chats. Every photo of those albums was found in the index. The user saw rescued photos and videos back to 2024 in the shared media list.
