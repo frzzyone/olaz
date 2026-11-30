@@ -166,6 +166,16 @@ final class NativeNotifier: NSObject, UNUserNotificationCenterDelegate {
         live[id] = nil
     }
 
+    /// Sign-out: the account's banners leave Notification Center, and nothing a late click or reply on one could
+    /// reach (its page, a reply kept for the composer, the hidden conversations) is kept for the next account.
+    func resetForLogout() {
+        live = [:]
+        orphanDrafts = FailedDraftStore()
+        knownHidden = []
+        center?.removeAllPendingNotificationRequests()
+        center?.removeAllDeliveredNotifications()
+    }
+
     /// Drops the banners of a conversation the user has now opened.
     func clearDelivered(conversation id: String) {
         guard isAvailable, !id.isEmpty else { return }

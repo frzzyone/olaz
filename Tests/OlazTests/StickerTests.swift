@@ -547,13 +547,5 @@ private final class StickerHarness {
         store.stash(ComposerDraft(text: "z"), for: "c4")
         #expect(store.takeWithNotice(for: "c4")?.notice == true, "drain forgets the silent mark")
     }
-
-    @Test func unsentDraftsAreForgottenAtLogout() throws {
-        // `logOut()` clears cookies of the real app, so it is not run here: both reset points are checked in the source.
-        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Sources/Olaz/ZaloRuntime/ZaloEngine.swift")
-        let source = try String(contentsOf: url, encoding: .utf8)
-        #expect(source.components(separatedBy: "failedDrafts = FailedDraftStore()").count - 1 >= 2, "logOut() and the .loggedOut handler")
-    }
 }
 

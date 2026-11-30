@@ -79,12 +79,59 @@ final class ZaloPlatform {
     }
 
     func readStore(_ name: String) -> [String: Any] {
-        guard let data = try? Data(contentsOf: storeURL(name)),
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }
+        (try? loadStore(name)) ?? [:]
+    }
+
+    struct UnreadableStore: LocalizedError {
+        let name: String
+        var errorDescription: String? { "EIO: store \(name) cannot be read" }
+    }
+
+    /// `[:]` for a store that does not exist yet (or is empty). A file that is there but cannot be read or parsed
+    /// throws: read as empty, the next update would write back only its own key and drop everything else in the file.
+    func loadStore(_ name: String) throws -> [String: Any] {
+        let url = storeURL(name)
+        guard fileManager.fileExists(atPath: url.path) else { return [:] }
+        guard let data = try? Data(contentsOf: url) else { throw UnreadableStore(name: name) }
+        if data.isEmpty { return [:] }
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw UnreadableStore(name: name) }
         return object
     }
 
+    /// Read-modify-write of the file as it is now; refused when the file cannot be read (see `loadStore`).
+    @discardableResult
+    func updateStore(_ name: String, _ change: (inout [String: Any]) throws -> Void) throws -> [String: Any] {
+        var store = try loadStore(name)
+        try change(&store)
+        try writeStore(name, store)
+        return store
+    }
+
+    /// One change of a page's electron-store (local-modules.js): `["set", "a.b", value]`, `["delete", "a.b"]`,
+    /// `["replace", {…}]`, `["clear"]`. Keys are dot paths, as in electron-store.
+    static func apply(_ change: [Any], to store: inout [String: Any]) {
+        let path = (change.count > 1 ? change[1] as? String : nil)?.components(separatedBy: ".") ?? []
+        switch change.first as? String {
+        case "set" where change.count > 2 && !path.isEmpty: set(change[2], at: path[...], in: &store)
+        case "delete" where !path.isEmpty: set(nil, at: path[...], in: &store)
+        case "replace": store = (change.count > 1 ? change[1] as? [String: Any] : nil) ?? [:]
+        case "clear": store = [:]
+        default: break
+        }
+    }
+
+    /// nil deletes; a delete does not create the objects on the way, a set does (replacing what is not an object).
+    private static func set(_ value: Any?, at path: ArraySlice<String>, in object: inout [String: Any]) {
+        guard let key = path.first else { return }
+        if path.count == 1 { object[key] = value; return }
+        guard var child = object[key] as? [String: Any] ?? (value == nil ? nil : [:]) else { return }
+        set(value, at: path.dropFirst(), in: &child)
+        object[key] = child
+    }
+
     func writeStore(_ name: String, _ object: [String: Any]) throws {
+        // Bytes or NaN from the page: `JSONSerialization` raises an Objective-C exception on them instead of throwing.
+        guard JSONSerialization.isValidJSONObject(object) else { throw ZaloBridge.BridgeError(message: "store \(name): value is not JSON") }
         let data = try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
         try data.write(to: storeURL(name), options: .atomic)
     }
