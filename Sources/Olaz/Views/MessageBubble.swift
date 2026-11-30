@@ -723,6 +723,19 @@ private extension View {
     }
 }
 
+extension View {
+    /// A click target that is not a `Button` (its content holds buttons of its own): the keyboard and VoiceOver open it too.
+    func opensOnActivate(_ label: String, _ action: @escaping () -> Void) -> some View {
+        onTapGesture(perform: action)
+            .focusable(interactions: .activate)
+            .onKeyPress(keys: [.return, .space], phases: .down) { _ in action(); return .handled }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(label)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { action() }
+    }
+}
+
 struct PhotoView: View {
     let url: URL?
     let width: Int
@@ -761,8 +774,7 @@ struct PhotoView: View {
         .chatMediaBox(size, fixed: tile != nil)
         .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
         .contentShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
-        .onTapGesture { openViewer() }
-        .accessibilityAddTraits(.isButton)
+        .opensOnActivate("Xem ảnh của \(senderName)", openViewer)
     }
 
     private func openViewer() {
@@ -821,9 +833,8 @@ struct VideoThumb: View {
         }
         .clipShape(RoundedRectangle(cornerRadius: tile == nil ? 16 : 8, style: .continuous))
         .contentShape(RoundedRectangle(cornerRadius: tile == nil ? 16 : 8, style: .continuous))
-        .onTapGesture { start() }
+        .opensOnActivate("Phát video của \(senderName)", start)
         .onDisappear { loadTask?.cancel(); loadTask = nil; if phase == .loading { phase = .idle } }
-        .accessibilityAddTraits(.isButton)
     }
 
     @ViewBuilder

@@ -273,7 +273,7 @@ struct CloudMediaView: View {
                 ForEach(model.items) { item in
                     CloudListRow(item: item, selecting: model.isSelecting, selected: model.selection.contains(item.id))
                         .contentShape(Rectangle())
-                        .onTapGesture { tap(item) }
+                        .opensOnActivate("\(item.displayName), \(CloudFormat.size(item.size))") { tap(item) }
                         .contextMenu { menu(item) }
                         .task { await model.loadMoreIfNeeded(current: item) }
                         .listRowInsets(EdgeInsets(top: 3, leading: 14, bottom: 3, trailing: 14))

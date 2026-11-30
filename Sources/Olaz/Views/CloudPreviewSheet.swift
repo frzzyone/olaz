@@ -47,6 +47,7 @@ struct CloudPreviewSheet: View {
             Spacer()
             Button { dismiss() } label: { Image(systemName: "xmark") }
                 .buttonStyle(.glass).buttonBorderShape(.circle).keyboardShortcut(.cancelAction)
+                .accessibilityLabel("Đóng")
         }
         .padding(.horizontal, 18).padding(.vertical, 12)
     }
