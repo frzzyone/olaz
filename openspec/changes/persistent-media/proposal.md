@@ -6,7 +6,7 @@ Olaz has no permanent place for media. What the user views may be only in a size
 
 ## What Changes
 
-- One media folder, by default `~/Pictures/Zalo`, with readable chat and month names. Off until the user turns it on.
+- One media folder, by default `~/Documents/Zalo`, with readable chat and month names. Off until the user turns it on.
 - Every photo, video, voice message and file that arrives, is sent or is opened is kept there.
 - What Zalo's client did not download, or the Mac missed while Olaz was closed, is fetched while it still exists.
 - Kept media is shown in its chat from this folder (`local-media`).

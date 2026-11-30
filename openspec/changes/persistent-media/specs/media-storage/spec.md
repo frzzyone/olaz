@@ -13,6 +13,10 @@ Nothing SHALL be kept until the user turns it on, after being told where copies 
 - **WHEN** the user has not turned it on
 - **THEN** no folder is created and nothing is fetched for it
 
+#### Scenario: Folder in iCloud Drive
+- **WHEN** the chosen folder is synced by iCloud Drive
+- **THEN** the user is told before turning it on that iCloud gets the files
+
 #### Scenario: Turned off
 - **WHEN** the user turns it off
 - **THEN** nothing more is kept, and kept files stay and are still shown
@@ -134,6 +138,10 @@ When the folder is missing, is another folder, or cannot be written, or free spa
 #### Scenario: Drive not mounted
 - **WHEN** the folder comes back
 - **THEN** keeping continues, and what was missed is caught up
+
+#### Scenario: Permission refused
+- **WHEN** macOS does not allow Olaz into the folder
+- **THEN** keeping pauses, the user is told where to allow it, and the rest of the app works
 
 #### Scenario: Offloaded
 - **WHEN** a cloud app has removed the local data of a kept file
