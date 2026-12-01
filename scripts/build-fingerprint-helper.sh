@@ -12,6 +12,10 @@ command -v go >/dev/null || { echo "warning: Go toolchain not found — the fing
 cd FingerprintHelper
 export CGO_ENABLED=0
 mkdir -p build
+# What Go downloads and caches (1.4 GB) stays in the project, writable, so that deleting build/ deletes it. CI has its own places.
+if [[ -z "${CI:-}" ]]; then
+    export GOPATH="$PWD/build/go" GOMODCACHE="$PWD/build/go/pkg/mod" GOCACHE="$PWD/build/go/cache" GOFLAGS="${GOFLAGS:-} -modcacherw"
+fi
 go build -trimpath -ldflags="-s -w" -o build/helper-arm64 .
 GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o build/helper-amd64 .
 lipo -create -output build/olaz-fingerprint-helper build/helper-arm64 build/helper-amd64
