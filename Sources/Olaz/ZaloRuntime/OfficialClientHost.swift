@@ -85,6 +85,7 @@ final class OfficialClientHost: NSObject {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
         config.preferences.inactiveSchedulingPolicy = .none
+        Self.keepAwake(config.preferences)
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
         config.setURLSchemeHandler(schemeHandler, forURLScheme: Self.scheme)
         let content = config.userContentController
@@ -117,6 +118,21 @@ final class OfficialClientHost: NSObject {
         schemeHandler.bridge = bridge
         network.webView = webView
         bridge.webView = webView
+    }
+
+    /// The page is in no window, so macOS takes it for an idle tab: background priority, and timers once a second. `.none` above
+    /// only keeps it from being suspended. These switches are not public; a WebKit without them leaves it as it was.
+    static let throttles = ["PageVisibilityBasedProcessSuppressionEnabled", "HiddenPageDOMTimerThrottlingEnabled"]
+
+    /// → how many of them could be set.
+    @discardableResult
+    static func keepAwake(_ preferences: WKPreferences) -> Int {
+        throttles.count { name in
+            let setter = NSSelectorFromString("_set\(name):")
+            guard preferences.responds(to: setter), let method = preferences.method(for: setter) else { return false }
+            unsafeBitCast(method, to: (@convention(c) (NSObject, Selector, Bool) -> Void).self)(preferences, setter, false)
+            return true
+        }
     }
 
     nonisolated static let appHost = "local"
