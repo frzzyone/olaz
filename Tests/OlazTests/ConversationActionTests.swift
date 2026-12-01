@@ -225,6 +225,47 @@ import Foundation
         #expect(engine.lockStep(for: "h1") == .open)
     }
 
+    // MARK: Show in chat
+
+    @Test func nothingIsShownOfALockedChat() async {
+        let engine = ZaloEngine()
+        #expect(!engine.mayShowMessages(of: "h1"), "any chat could be hidden")
+        engine.conversationActions.hiddenKnown = true
+        engine.conversationActions.hiddenIds = ["h1"]
+        #expect(!engine.mayShowMessages(of: "h1") && engine.mayShowMessages(of: "c1"))
+        engine.conversationUI.unlock("h1")
+        #expect(engine.mayShowMessages(of: "h1"))
+        #expect(await engine.showMessage("1", in: "h1") == .failed, "no client")
+    }
+
+    @Test func whatAJumpCameTo() {
+        func outcome(_ json: [String: Any]?) -> ZaloEngine.ShowOutcome { .init(json: json) }
+        #expect(outcome(["state": "shown", "id": "7"]) == .shown("7") && outcome(["state": "shown", "id": "7"]).notice == nil)
+        #expect(outcome(["state": "gone"]) == .gone && outcome(["state": "gone"]).notice != nil)
+        for json in [["state": "busy"], ["state": "failed"], ["state": "shown"], nil] as [[String: Any]?] { #expect(outcome(json) == .failed && outcome(json).notice != nil) }
+    }
+
+    @Test func theChatIsToldApartFromTheNewest() {
+        let engine = ZaloEngine()
+        func merge(_ away: Any?) { engine.handleChat(state: ["chat": ["convId": "c1", "messages": [], "away": away as Any]]) }
+        merge(true); #expect(engine.awayFromNewest == ["c1"])
+        merge(nil); #expect(engine.awayFromNewest == ["c1"], "not said: not changed")
+        merge(false); #expect(engine.awayFromNewest.isEmpty)
+    }
+
+    @Test func showingAMessageOpensItsChat() {
+        let shell = ShellModel()
+        shell.destination = .friends
+        shell.show(message: "7", in: "c1")
+        #expect(shell.selection == "c1" && shell.destination == .inbox && shell.showInChat?.message == "7" && shell.showInChat?.conversation == "c1")
+        // In the list it is in, the list stays.
+        shell.destination = .unread
+        shell.show(message: "8", in: "c1")
+        #expect(shell.destination == .unread && shell.showInChat?.message == "8")
+        shell.reset()
+        #expect(shell.showInChat == nil)
+    }
+
     /// Nothing but the engine has to be there: the window may be closed.
     @Test func aLockedChatIsClosedWithoutAWindow() async throws {
         let engine = ZaloEngine()
@@ -246,6 +287,22 @@ import Foundation
         engine.conversationUI.relock()
         try await Task.sleep(for: .milliseconds(50))
         #expect(engine.openConversationId == nil)
+    }
+
+    @Test func notificationsOfAChatThatIsInThePast() {
+        let engine = ZaloEngine()
+        engine.openConversation("c1")
+        #expect(engine.conversationOnScreen == "c1")
+        engine.awayFromNewest = ["c1"]
+        #expect(engine.conversationOnScreen == nil, "its new messages are not on screen")
+    }
+
+    @Test func aRequestToShowAMessageExpires() {
+        let shell = ShellModel()
+        shell.show(message: "7", in: "c1")
+        #expect(shell.takeShowRequest(for: "c2") == nil && shell.takeShowRequest(for: "c1") == "7" && shell.takeShowRequest(for: "c1") == nil)
+        shell.show(message: "7", in: "c1", at: .now.addingTimeInterval(-61))
+        #expect(shell.takeShowRequest(for: "c1") == nil && shell.showInChat == nil, "nobody took it: a PIN that was not entered")
     }
 
     @Test func resettingThePINRemovesEveryFormerlyHiddenChat() {

@@ -106,6 +106,7 @@ struct SharedMediaBrowser: View {
                          spacing: SharedMediaGrid.gap) {
             ForEach(month.items) { message in
                 SharedMediaTile(message: message, conversationId: conversationId, side: layout.side)
+                    .modifier(ShowInChat(message: message))
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -120,7 +121,7 @@ struct SharedMediaBrowser: View {
                 .padding(.bottom, 6)
         case .item(let message):
             InspectorSegment(isFirst: row.firstInMonth, isLast: row.lastInMonth, dividerInset: kind == .files ? 12 : 40) {
-                if kind == .files { SharedFileRow(message: message) } else { SharedLinkRow(message: message) }
+                if kind == .files { SharedFileRow(message: message).modifier(ShowInChat(message: message)) } else { SharedLinkRow(message: message).modifier(ShowInChat(message: message)) }
             }
         }
     }

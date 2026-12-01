@@ -24,6 +24,39 @@ extension ZaloEngine {
         callChat("loadMore", id)
     }
 
+    enum ShowOutcome: Equatable, Sendable { case shown(String), gone, failed }
+
+    /// "Show in chat": loads the messages around one in the open chat. Never for a chat that is locked, or that could be.
+    func showMessage(_ messageId: String, in id: String) async -> ShowOutcome {
+        guard let host, mayShowMessages(of: id), let args = Self.json([id, messageId]) else { return .failed }
+        let answer = await raceTimeout(45) { JSBox(value: await host.evaluate("return await window.__zaloChat.jump(...\(args))")) }
+        return ShowOutcome(json: answer?.value as? [String: Any])
+    }
+
+    func mayShowMessages(of id: String) -> Bool { conversationActions.hiddenKnown && !isConversationLocked(id) }
+
+    /// `none`: there is nothing newer, or it failed. `busy`: something else was loading; worth asking again.
+    enum NewerOutcome: String, Sendable { case grew, none, busy }
+    /// The next newer page of a chat that is away from the newest.
+    func loadNewerMessages(_ id: String) async -> NewerOutcome {
+        (await callHistory("newer", id) as? String).flatMap(NewerOutcome.init) ?? .none
+    }
+
+    /// Back to the newest messages. False: not there.
+    func loadNewestMessages(_ id: String) async -> Bool { await callHistory("newest", id) as? Bool ?? false }
+
+    private func callHistory(_ method: String, _ id: String) async -> Any? {
+        guard let host, mayShowMessages(of: id), let args = Self.json([id]) else { return nil }
+        return await raceTimeout(45) { JSBox(value: await host.evaluate("return await window.__zaloChat.\(method)(...\(args))")) }?.value
+    }
+
+    /// The open chat, unless what is on screen of it is the past: its new messages are not there then.
+    var conversationOnScreen: String? { openConversationId.flatMap { awayFromNewest.contains($0) ? nil : $0 } }
+
+    private static func json(_ values: [Any]) -> String? {
+        (try? JSONSerialization.data(withJSONObject: values)).flatMap { String(data: $0, encoding: .utf8) }
+    }
+
     /// `mentions` are offsets (UTF-16) into `text` as typed; they are re-based when the text is trimmed
     /// and dropped when they no longer point at their "@Name".
     func sendTextOutcome(_ text: String, to id: String, quoting messageId: String? = nil, mentions: [Mention] = []) async -> SendTextOutcome {
@@ -140,6 +173,10 @@ extension ZaloEngine {
             // Stable: equal timestamps keep the order the official client gave them.
             list = list.enumerated().sorted { ($0.element.date, $0.offset) < ($1.element.date, $1.offset) }.map(\.element)
         }
+        // Before the messages: the list goes by it when they change.
+        if let away = chat["away"] as? Bool, awayFromNewest.contains(convId) != away {
+            if away { awayFromNewest.insert(convId) } else { awayFromNewest.remove(convId) }
+        }
         EngineLog.shared.write("chat merge reset=\(reset) in=\(incoming.count) removed=\(removed.count) total=\(list.count) hasMore=\(chat["hasMore"] ?? "-")")
         if messages[convId] != list { messages[convId] = list }
         notePollMessages(incoming)
@@ -181,6 +218,25 @@ extension ZaloEngine {
         Task { [weak self] in
             let result = await self?.host?.evaluate(script)
             if (result as? String) != "ok" { EngineLog.shared.write("chat \(method) → \(result ?? "nil")") }
+        }
+    }
+}
+
+extension ZaloEngine.ShowOutcome {
+    init(json: [String: Any]?) {
+        switch json?["state"] as? String {
+        case "shown": self = (json?["id"] as? String).map(Self.shown) ?? .failed
+        case "gone": self = .gone
+        default: self = .failed
+        }
+    }
+
+    /// What the user is told.
+    var notice: String? {
+        switch self {
+        case .shown: nil
+        case .gone: "Tin nhắn này đã bị xóa hoặc không còn trên máy này."
+        case .failed: "Chưa mở được tin nhắn này trong đoạn chat. Hãy thử lại."
         }
     }
 }

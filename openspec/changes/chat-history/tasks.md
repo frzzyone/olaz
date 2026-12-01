@@ -13,7 +13,7 @@ Each test must be seen failing first.
 ## 2. Show in chat
 
 - [ ] 2.1 Facts: official jump and bottom loader, their results, requests and state, for direct and group chats. Verify: recorded in design.md
-- [ ] 2.2 Adapter: jump, newer pages, return to newest. Verify: adapter tests with fake services (loaded, not loaded, gone, other chat, hidden)
-- [ ] 2.3 List loads in both directions and returns to the newest. Verify: tests on the hosted list
-- [ ] 2.4 "Show in chat" in the shared media list, the viewer and the pinned bar, labelled for VoiceOver. Verify: tests and build
+- [x] 2.2 Adapter: jump, newer pages, return to newest. Verify: adapter tests with fake services (loaded, not loaded, gone, other chat, hidden)
+- [x] 2.3 List loads in both directions and returns to the newest. Verify: tests on the hosted list
+- [x] 2.4 "Show in chat" in the shared media list, the viewer and the pinned bar, labelled for VoiceOver. Verify: tests and build
 - [ ] 2.5 (manual) Jump to an old photo in a direct and a group chat, scroll both ways, return

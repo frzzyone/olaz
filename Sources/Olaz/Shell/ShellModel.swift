@@ -111,6 +111,23 @@ final class ShellModel {
     /// The "Tạo nhóm" sheet, nil when it is not shown.
     var groupCompose: GroupComposeRequest?
 
+    /// "Show in chat": a message to bring on screen, taken by the chat it is in.
+    struct ShowRequest: Equatable { var conversation: String, message: String, at: Date }
+    private(set) var showInChat: ShowRequest?
+
+    /// One that nobody took (the PIN was not entered) must not move the chat when it is opened much later.
+    func takeShowRequest(for conversation: String) -> String? {
+        guard let request = showInChat, request.conversation == conversation else { return nil }
+        showInChat = nil
+        return Date.now.timeIntervalSince(request.at) < 60 ? request.message : nil
+    }
+
+    func show(message: String, in conversation: String, at: Date = .now) {
+        showInChat = ShowRequest(conversation: conversation, message: message, at: at)
+        if selection != conversation || !destination.isConversationList { open(conversation: conversation) }
+        window?.makeKeyAndOrderFront(nil)
+    }
+
     // Ticks: a view observing one of these performs the action when it changes.
     /// Focus the list search field (⌘F in the list, ⌥⌘F).
     private(set) var searchFocusTick = 0
@@ -145,6 +162,7 @@ final class ShellModel {
         holdsInspectorRoom = false
         endReveal()
         groupCompose = nil
+        showInChat = nil
     }
 
     func toggleSidebar() {

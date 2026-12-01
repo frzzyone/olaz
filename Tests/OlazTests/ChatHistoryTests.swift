@@ -67,9 +67,20 @@ private enum Fixture {
 
 /// The real message list in an off-screen window, between the bars the chat has above and below it.
 @Suite(.serialized) @MainActor struct ChatHistoryListTests {
+    @MainActor @Observable fileprivate final class Outside {
+        var sends = 0
+        var jump: JumpTarget?
+    }
+    private struct Listed: View {
+        @Bindable var outside: Outside
+        let make: (Int, Binding<JumpTarget?>) -> MessageList
+        var body: some View { make(outside.sends, $outside.jump) }
+    }
     @MainActor private final class Host {
-        let engine = ZaloEngine(), frames = RowFrames(), window: NSWindow
-        var requests = 0
+        let engine = ZaloEngine(), frames = RowFrames(), window: NSWindow, outside = Outside()
+        var requests = 0, newerAsked = 0, newestAsked = 0
+        /// What a request for newer messages, or the newest, does.
+        var newer: () async -> ZaloEngine.NewerOutcome = { .none }, newest: () async -> Bool = { false }
         private var lowest: Int
         init(count: Int = 50) {
             lowest = -count
@@ -77,9 +88,13 @@ private enum Fixture {
             window.isReleasedWhenClosed = false
             engine.messages["c1"] = (-count..<0).map(Fixture.message)
             engine.hasMoreHistory["c1"] = true
-            let list = MessageList(conversation: .init(id: "c1", isGroup: true, name: "c1", avatar: nil, pinned: false, members: 2, unread: 0, preview: nil),
-                                   scrollToBottomTick: 0, jumpTarget: .constant(nil), onReply: { _ in },
-                                   frames: frames, requestOlder: { [unowned self] _ in requests += 1 })
+            let list = Listed(outside: outside) { [frames] sends, jump in
+                MessageList(conversation: .init(id: "c1", isGroup: true, name: "c1", avatar: nil, pinned: false, members: 2, unread: 0, preview: nil),
+                            scrollToBottomTick: sends, jumpTarget: jump, onReply: { _ in },
+                            frames: frames, requestOlder: { [unowned self] _ in requests += 1 },
+                            requestNewer: { [unowned self] _ in newerAsked += 1; return await newer() },
+                            requestNewest: { [unowned self] _ in newestAsked += 1; return await newest() })
+            }
                 .safeAreaBar(edge: .top, spacing: 0) { Color.red.frame(height: 44) }
                 .safeAreaBar(edge: .bottom, spacing: 0) { Color.green.frame(height: 90) }
                 .frame(width: 600, height: 700)
@@ -241,6 +256,171 @@ private enum Fixture {
         await host.settle(300)
         #expect(host.requests == 1)
         NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: scroll)
+    }
+
+    // MARK: Away from the newest (after a jump)
+
+    /// The list as a jump leaves it: a window around message `n`, with newer ones missing.
+    private func away(around n: Int = -1000, _ host: Host) {
+        host.engine.awayFromNewest = ["c1"]
+        host.engine.messages["c1"] = (n - 17...n + 18).map(Fixture.message)
+    }
+
+    @Test func aJumpShowsTheMessage() async throws {
+        for n in [-1000, -400] {
+            let host = Host()
+            await host.settle(800)
+            host.newer = { .grew }   // pages that change nothing here
+            away(around: n, host)
+            host.outside.jump = JumpTarget(id: "m\(n)", animated: false)
+            await host.settle(800)
+            let y = try #require(host.onScreen["m\(n)"], "\(host.onScreen)")
+            #expect(y > 40 && y < 560, "in the middle: \(y)")
+            #expect(host.outside.jump == nil)
+        }
+    }
+
+    /// The answer can be there before the messages are.
+    @Test func theMessageMayArriveAfterTheJump() async throws {
+        let host = Host()
+        await host.settle(800)
+        host.outside.jump = JumpTarget(id: "m-1000", animated: false)
+        await host.settle(200)
+        away(host)
+        await host.settle(800)
+        #expect(host.onScreen["m-1000"] != nil)
+    }
+
+    @Test func newerMessagesLoadBelowWithoutMoving() async throws {
+        let host = Host()
+        await host.settle(800)
+        var open: CheckedContinuation<Void, Never>?
+        host.newer = {
+            if host.newerAsked > 1 { return .none }
+            await withCheckedContinuation { open = $0 }
+            host.engine.messages["c1"]? += (-981 ... -932).map(Fixture.message)
+            return .grew
+        }
+        away(host)
+        host.outside.jump = JumpTarget(id: "m-1000", animated: false)
+        await host.settle(800)
+        #expect(host.newerAsked == 1, "one at a time")
+        let before = host.onScreen, content = host.frames.content
+        try #require(before.count > 1)
+        open?.resume()
+        await host.settle(600)
+        #expect(host.frames.content > content + 1000)
+        let now = host.onScreen
+        #expect(before.allSatisfy { id, y in now[id].map { abs($0 - y) < 2 } == true }, "\(before) \(now)")
+    }
+
+    /// At the end of the window a page that lands is further reading, not a reason to scroll.
+    @Test func atTheEndOfTheWindowNothingScrolls() async throws {
+        let host = Host()
+        await host.settle(800)
+        var landed = false, open: CheckedContinuation<Void, Never>?
+        host.newer = {
+            guard !landed else { return .none }
+            await withCheckedContinuation { open = $0 }
+            landed = true
+            host.engine.messages["c1"]? += (-981 ... -932).map(Fixture.message)
+            return .grew
+        }
+        away(host)
+        host.outside.jump = JumpTarget(id: "m-982", animated: false)   // the last one
+        await host.settle(500)
+        #expect(host.onScreen["m-982"] != nil && !landed)
+        open?.resume()
+        await host.settle(900)
+        #expect(landed && host.onScreen["m-982"] != nil, "still there")
+    }
+
+    @Test func requestsForNewerStopWhenNothingComes() async {
+        let host = Host()
+        await host.settle(800)
+        away(host)
+        host.outside.jump = JumpTarget(id: "m-1000", animated: false)
+        // On a slow Mac the layout settles late, and is taken for scrolling once.
+        await host.settle(3000)
+        let asked = host.newerAsked
+        #expect((1...2).contains(asked), "\(asked)")
+        await host.settle(3000)
+        #expect(host.newerAsked == asked, "nobody scrolls")
+    }
+
+    /// Something else was loading: that is not the end.
+    @Test func aRequestThatWasRefusedIsMadeAgain() async {
+        let host = Host()
+        await host.settle(800)
+        host.newer = { host.newerAsked < 3 ? .busy : .none }
+        away(host)
+        host.outside.jump = JumpTarget(id: "m-1000", animated: false)
+        await host.settle(4000)
+        #expect(host.newerAsked == 3, "\(host.newerAsked)")
+    }
+
+    /// A mouse wheel has no scroll phases.
+    @Test func scrollingAsksAgain() async {
+        let host = Host()
+        await host.settle(800)
+        away(host)
+        host.outside.jump = JumpTarget(id: "m-1000", animated: false)
+        await host.settle(3000)
+        let asked = host.newerAsked
+        for _ in 0..<15 where host.newerAsked == asked { await host.up(120); await host.settle(400) }
+        #expect(host.newerAsked > asked)
+    }
+
+    @Test func atTheNewestNothingNewerIsAskedFor() async {
+        let host = Host()
+        await host.settle(1000)
+        #expect(host.newerAsked == 0 && host.newestAsked == 0)
+    }
+
+    /// Sending, or the button, returns: the newest messages replace the window and are shown.
+    @Test func backToTheNewest() async {
+        let host = Host()
+        await host.settle(800)
+        host.newer = { .grew }
+        host.newest = {
+            host.engine.awayFromNewest = []
+            host.engine.messages["c1"] = (-50..<0).map(Fixture.message)
+            return true
+        }
+        away(host)
+        host.outside.jump = JumpTarget(id: "m-1000", animated: false)
+        await host.settle(800)
+        host.outside.sends += 1
+        await host.settle(900)
+        #expect(host.newestAsked == 1)
+        #expect(host.onScreen["m-1"] != nil, "\(host.onScreen)")
+        // At the newest, sending only scrolls.
+        host.outside.sends += 1
+        await host.settle(300)
+        #expect(host.newestAsked == 1)
+    }
+
+    /// Scrolled down to the newest by hand: nothing jumps.
+    @Test func reachingTheNewestByScrollingMovesNothing() async throws {
+        let host = Host()
+        await host.settle(800)
+        var open: CheckedContinuation<Void, Never>?
+        host.newer = {
+            await withCheckedContinuation { open = $0 }
+            host.engine.awayFromNewest = []
+            host.engine.messages["c1"]? += (-981 ... -960).map(Fixture.message)
+            return .grew
+        }
+        away(host)
+        host.outside.jump = JumpTarget(id: "m-1000", animated: false)
+        await host.settle(800)
+        let before = host.onScreen
+        try #require(before.count > 1)
+        open?.resume()
+        await host.settle(600)
+        let now = host.onScreen
+        #expect(before.allSatisfy { id, y in now[id].map { abs($0 - y) < 2 } == true }, "\(before) \(now)")
+        #expect(host.newerAsked == 1)
     }
 
     @Test func aRequestThatBringsNothingDoesNotBlockTheNext() async {

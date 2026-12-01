@@ -19,8 +19,10 @@ struct ChatView: View {
     @State private var lastMarkedId: String?
     /// Width of the chat column; the header's room in the toolbar is what the buttons leave of it.
     @State private var columnWidth: CGFloat = 400
-    /// A loaded message to bring on screen (a pin of the pinned bar).
-    @State private var jumpTarget: String?
+    /// A loaded message to bring on screen.
+    @State private var jumpTarget: JumpTarget?
+
+    @State private var showTask: Task<Void, Never>?
 
     private enum SendNotice { case restored, unconfirmed, like }
 
@@ -127,8 +129,11 @@ struct ChatView: View {
             markReadIfNeeded(last: loaded?.last, newIncomingOnly: false)
         }
         .onChange(of: ComposerDraft(text: draft, mentions: draftMentions, replyTo: replyTo)) { _, now in drafts?.keep(now, for: id) }
+        .onChange(of: shell.showInChat, initial: true) { _, _ in takeShowRequest() }
+        .onChange(of: loaded == nil) { _, _ in takeShowRequest() }
         .onChange(of: engine.failedDrafts.revision) { _, _ in restoreFailedDraft() }
         .onChange(of: loaded?.last?.id) { _, _ in markReadIfNeeded(last: engine.messages[id]?.last, newIncomingOnly: true) }
+        .onChange(of: engine.awayFromNewest.contains(id)) { _, _ in markReadIfNeeded(last: engine.messages[id]?.last, newIncomingOnly: false) }
         .onChange(of: conversation.unread) { _, _ in markReadIfNeeded(last: engine.messages[id]?.last, newIncomingOnly: false) }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { markReadIfNeeded(last: engine.messages[id]?.last, newIncomingOnly: false) }
@@ -175,7 +180,8 @@ struct ChatView: View {
     /// Marks read only when there is something unread: `unread > 0`, or an incoming
     /// last message whose id has not been marked yet. Avoids redundant server round trips.
     private func markReadIfNeeded(last: ChatMessage?, newIncomingOnly: Bool) {
-        guard scenePhase == .active, engine.openConversationId == id else { return }
+        // Away from the newest, what is unread is not on screen.
+        guard scenePhase == .active, engine.openConversationId == id, !engine.awayFromNewest.contains(id) else { return }
         if let last, !last.isMine, last.id != lastMarkedId, newIncomingOnly || conversation.unread > 0 {
             lastMarkedId = last.id
             engine.markRead(id)
@@ -190,15 +196,32 @@ struct ChatView: View {
         focusTick += 1
     }
 
-    /// A pin of the pinned bar: its message when it is loaded, a poll's detail, otherwise its full text.
+    /// "Show in chat" from the shared media list or the viewer, once this chat is there.
+    private func takeShowRequest() {
+        guard engine.messages[id] != nil, let message = shell.takeShowRequest(for: id) else { return }
+        show(message, loaded: false)
+    }
+
+    /// Brings a message on screen; one that is not loaded is loaded with the messages around it.
+    /// `loaded`: the list that is here is the chat's; one that is only being opened can still hold an earlier window.
+    private func show(_ message: String, loaded: Bool = true) {
+        guard engine.mayShowMessages(of: id) else { return }
+        if loaded, engine.messages[id]?.contains(where: { $0.id == message }) == true { jumpTarget = JumpTarget(id: message, animated: true); return }
+        let id = id
+        showTask?.cancel()
+        showTask = Task {
+            let outcome = await engine.showMessage(message, in: id)
+            guard !Task.isCancelled, shell.selection == id else { return }
+            if case .shown(let row) = outcome { jumpTarget = JumpTarget(id: row, animated: false) }
+            if let notice = outcome.notice { CardActionCenter.shared.show(notice, in: id) }
+        }
+    }
+
+    /// A pin of the pinned bar: its message, a poll's detail, otherwise its full text.
     private func openPin(_ item: PinnedItem) {
         switch item.kind {
         case .message:
-            if let target = item.message(in: engine.messages[id] ?? []) {
-                jumpTarget = target.id
-            } else {
-                CardActionCenter.shared.show("Tin nhắn đã ghim chưa được tải. Kéo lên để xem tin nhắn cũ hơn.", in: id)
-            }
+            show(item.message(in: engine.messages[id] ?? [])?.id ?? (item.msgId.isEmpty ? item.cliMsgId : item.msgId))
         case .poll:
             if let pollId = item.ref.split(separator: ":").last.map(String.init), !pollId.isEmpty {
                 CardActionCenter.shared.poll = PollRequest(conversationId: id, pollId: pollId)
@@ -314,6 +337,9 @@ private final class RowCache {
 
 // MARK: - Message list
 
+/// A message to bring on screen; not animated when the list around it is new.
+struct JumpTarget: Equatable { var id: String, animated: Bool }
+
 /// When older messages are requested and shown: ahead of a reader who scrolls back, and without moving what they read.
 enum ChatHistory {
     /// Pages requested without any scrolling before it stops (a position that could not be restored must not page on and on).
@@ -339,6 +365,9 @@ enum ChatHistory {
     static func anchor(y: CGFloat, height: CGFloat, visible: CGFloat) -> UnitPoint? {
         abs(visible - height) < 1 ? nil : UnitPoint(x: 0.5, y: y / (visible - height))
     }
+
+    /// After a jump the newer messages load ahead the same way.
+    static func wantsNewer(fromBottom: CGFloat, visible: CGFloat) -> Bool { fromBottom < max(120, visible * 8) }
 
     static func mayRequest(inBand: Bool, hasMore: Bool, loading: Bool, held: Int, count: Int, unattended: Int) -> Bool {
         inBand && hasMore && !loading && held < heldLimit && count > 0 && unattended < unattendedLimit
@@ -380,12 +409,14 @@ enum ChatHistory {
 struct MessageList: View {
     let conversation: ZaloEngine.ConversationSummary
     let scrollToBottomTick: Int
-    @Binding var jumpTarget: String?
+    @Binding var jumpTarget: JumpTarget?
     var onReply: (ChatMessage) -> Void
 
     /// For tests: the rows' places, and what a request for older messages does instead of asking the engine.
     @State var frames = RowFrames()
     var requestOlder: ((String) -> Void)?
+    var requestNewer: ((String) async -> ZaloEngine.NewerOutcome)?
+    var requestNewest: ((String) async -> Bool)?
 
     @Environment(ZaloEngine.self) private var engine
     @Environment(ShellModel.self) private var shell
@@ -403,6 +434,11 @@ struct MessageList: View {
     @State private var heldFrom: String?
     @State private var heldPages = 0
     @State private var unattended = 0
+    /// After a jump (`ZaloEngine.awayFromNewest`): the newer page that is on its way, and whether the last one brought anything.
+    @State private var inNewerBand = false
+    @State private var loadingNewer = false
+    @State private var newerEnded = false
+    @State private var returning = false
 
     private var id: String { conversation.id }
 
@@ -420,6 +456,7 @@ struct MessageList: View {
         let rows = cache.rows(for: msgs)
         let hasMore = engine.hasMoreHistory[id] ?? false
         let newestId = msgs.last?.id
+        let away = engine.awayFromNewest.contains(id)
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 0) {
@@ -438,6 +475,9 @@ struct MessageList: View {
                                        onReact: { emoji, msg in engine.react(emoji, to: msg.id, in: id) })
                                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .scrollView) } action: { frames.set(m.id, $0) }
                         }
+                    }
+                    if away, loadingNewer, nearBottom {
+                        ProgressView().controlSize(.small).padding(.vertical, 10)
                     }
                     Color.clear.frame(height: 8).id("bottom")
                 }
@@ -461,10 +501,15 @@ struct MessageList: View {
                 let top = m.top < 120
                 let band = ChatHistory.wantsOlder(top: m.top, visible: m.visible, fromBottom: m.fromBottom)
                 // A mouse wheel has no scroll phases, so the reader's scrolling is told by the position as well.
-                if unattended > 0, abs(m.content - frames.content) < 1, abs(m.top - frames.top) > 1,
-                   Date.now.timeIntervalSince(frames.shownAt) > 0.3 { unattended = 0 }
+                if unattended > 0 || newerEnded, abs(m.top - frames.top) > 1, Date.now.timeIntervalSince(frames.shownAt) > 0.3 {
+                    // Rows that were only guessed at are measured as they come on screen, so the height changes under a slow reader.
+                    newerEnded = false
+                    if abs(m.content - frames.content) < 1 { unattended = 0 }
+                }
                 frames.moved(top: m.top, content: m.content, visible: m.visible - m.insets, fromBottom: m.fromBottom)
                 if band != inBand { inBand = band }
+                let newer = ChatHistory.wantsNewer(fromBottom: m.fromBottom, visible: m.visible)
+                if newer != inNewerBand { inNewerBand = newer }
                 if top != atTop { atTop = top }
                 // Only user scrolling (not content growth) changes "near bottom".
                 if abs(m.content - lastContentHeight) < 1 {
@@ -475,9 +520,18 @@ struct MessageList: View {
             }
             .onScrollPhaseChange { _, phase in
                 moving = phase != .idle
-                if phase == .interacting { unattended = 0 }
+                if phase == .interacting { unattended = 0; newerEnded = false }
                 if !moving { showOlder() }
                 maybeLoadOlder()
+                maybeLoadNewer()
+            }
+            .onChange(of: inNewerBand) { _, _ in maybeLoadNewer() }
+            .onChange(of: newerEnded) { _, _ in maybeLoadNewer() }
+            .onChange(of: loadingNewer) { _, _ in maybeLoadNewer() }
+            .onChange(of: away) { _, now in
+                newerEnded = false
+                if now { maybeLoadNewer() } else if returning { settle(on: "bottom", .bottom, proxy) }
+                returning = false
             }
             .onChange(of: inBand) { _, _ in maybeLoadOlder() }
             .onChange(of: atTop) { _, _ in showOlder(); maybeLoadOlder() }
@@ -512,26 +566,27 @@ struct MessageList: View {
             }
             .onChange(of: msgs.count) { _, _ in maybeLoadOlder() }
             .onChange(of: msgs.last?.id) { old, _ in
-                guard old != nil else { return }
+                // Away from the newest, what comes below is only further reading.
+                guard old != nil, !away else { return }
                 if nearBottom || msgs.last?.isMine == true { scrollToBottom(proxy) }
             }
-            .onChange(of: scrollToBottomTick) { _, _ in scrollToBottom(proxy) }
+            .onChange(of: scrollToBottomTick) { _, _ in toNewest(proxy) }
             .onChange(of: jumpTarget) { _, target in
                 guard let target else { return }
                 jumpTarget = nil
                 (heldFrom, heldPages) = (nil, 0)   // it may be in a page that waits
-                DispatchQueue.main.async { withAnimation(.snappy(duration: 0.3)) { proxy.scrollTo(target, anchor: .center) } }
+                bring(target, proxy)
             }
             // The tour's message step points at the newest row: make sure it exists in the lazy stack.
-            .onChange(of: shell.tour) { _, step in if step == .message { scrollToBottom(proxy) } }
+            .onChange(of: shell.tour) { _, step in if step == .message { toNewest(proxy) } }
             .onAppear {
                 DispatchQueue.main.async { proxy.scrollTo("bottom", anchor: .bottom) }
             }
             .onDisappear { olderTask?.cancel() }
             .overlay(alignment: .bottomTrailing) {
-                if !nearBottom {
+                if !nearBottom || away {
                     Button {
-                        scrollToBottom(proxy)
+                        toNewest(proxy)
                     } label: {
                         Image(systemName: "chevron.down").font(.system(size: 13, weight: .bold))
                     }
@@ -542,12 +597,62 @@ struct MessageList: View {
                     .accessibilityLabel("Cuộn xuống tin nhắn mới nhất")
                 }
             }
-            .animation(.snappy(duration: 0.2), value: nearBottom)
+            .animation(.snappy(duration: 0.2), value: nearBottom || away)
         }
     }
 
     private func scrollToBottom(_ proxy: ScrollViewProxy) {
         withAnimation(.snappy(duration: 0.25)) { proxy.scrollTo("bottom", anchor: .bottom) }
+    }
+
+    private func toNewest(_ proxy: ScrollViewProxy) {
+        guard engine.awayFromNewest.contains(id) else { scrollToBottom(proxy); return }
+        returning = true
+        Task {
+            guard await (requestNewest ?? engine.loadNewestMessages)(id) == false else { return }
+            returning = false
+            CardActionCenter.shared.show("Chưa tải được tin nhắn mới nhất. Hãy thử lại.", in: id)
+        }
+    }
+
+    /// The heights of rows that were never on screen are guesses, so a place in a new list is aimed at again once it is close.
+    private func settle(on target: String, _ anchor: UnitPoint, _ proxy: ScrollViewProxy) {
+        Task {
+            // On a busy Mac the new list takes a while to be laid out. A reader who scrolls meanwhile is left alone.
+            var close = 0
+            let end = Date.now.addingTimeInterval(1.5)
+            while close < 3, Date.now < end, !moving {
+                frames.shownAt = .now
+                proxy.scrollTo(target, anchor: anchor)
+                try? await Task.sleep(for: .milliseconds(60))
+                if frames.ids.contains(target) { close += 1 }
+            }
+        }
+    }
+
+    private func bring(_ target: JumpTarget, _ proxy: ScrollViewProxy) {
+        Task {
+            // The messages around it arrive on their own way.
+            for _ in 0..<50 where engine.messages[id]?.contains(where: { $0.id == target.id }) != true { try? await Task.sleep(for: .milliseconds(20)) }
+            guard !target.animated else {
+                withAnimation(.snappy(duration: 0.3)) { proxy.scrollTo(target.id, anchor: .center) }
+                return
+            }
+            settle(on: target.id, .center, proxy)
+        }
+    }
+
+    private func maybeLoadNewer() {
+        guard inNewerBand, !loadingNewer, !newerEnded, engine.awayFromNewest.contains(id) else { return }
+        loadingNewer = true
+        Task {
+            let outcome = await (requestNewer ?? engine.loadNewerMessages)(id)
+            newerEnded = outcome == .none
+            // The page is in the list, and measured, before the next one is asked for; where nothing came, not at every step
+            // the reader scrolls.
+            try? await Task.sleep(for: .milliseconds(outcome == .grew ? 100 : 1000))
+            loadingNewer = false
+        }
     }
 
     private func mayRequest() -> Bool {

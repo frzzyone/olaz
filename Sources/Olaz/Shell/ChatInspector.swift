@@ -281,6 +281,7 @@ struct ChatInspector: View {
                     LazyVGrid(columns: Array(repeating: GridItem(.fixed(tile), spacing: 4), count: 3), spacing: 4) {
                         ForEach(items) { message in
                             SharedMediaTile(message: message, conversationId: id, side: tile)
+                    .modifier(ShowInChat(message: message))
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -298,7 +299,7 @@ struct ChatInspector: View {
                 } else {
                     ForEach(Array(files.enumerated()), id: \.element.id) { index, message in
                         if index > 0 { Divider().padding(.leading, 12) }
-                        SharedFileRow(message: message)
+                        SharedFileRow(message: message).modifier(ShowInChat(message: message))
                     }
                     if media.feed(.files).didFail {
                         Divider()
@@ -317,7 +318,7 @@ struct ChatInspector: View {
                 } else {
                     ForEach(Array(links.enumerated()), id: \.element.id) { index, message in
                         if index > 0 { Divider().padding(.leading, 40) }
-                        SharedLinkRow(message: message)
+                        SharedLinkRow(message: message).modifier(ShowInChat(message: message))
                     }
                     if media.feed(.links).didFail {
                         Divider()
