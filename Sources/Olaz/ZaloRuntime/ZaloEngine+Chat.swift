@@ -19,7 +19,10 @@ extension ZaloEngine {
         callChat("watchPins", nil, object: "__zaloMsgActions")
     }
 
-    func loadOlderMessages(_ id: String) { callChat("loadMore", id) }
+    func loadOlderMessages(_ id: String) {
+        EngineLog.shared.write("chat older requested")   // the next "chat merge" tells how long it took
+        callChat("loadMore", id)
+    }
 
     /// `mentions` are offsets (UTF-16) into `text` as typed; they are re-based when the text is trimmed
     /// and dropped when they no longer point at their "@Name".
