@@ -182,6 +182,49 @@ import Foundation
         #expect(engine.conversationUI.unlockedId == nil && engine.conversationUI.toast == nil && engine.conversationUI.removal == nil)
     }
 
+    /// Zalo's call helper runs from the start. Counted as a call, it kept a chat that was locked open in the official client.
+    @Test func onlyACallIsACall() {
+        let engine = ZaloEngine()
+        engine.call.nativeRunning = true
+        #expect(!engine.isInCall)
+        engine.handleCall(event: .callState("free"))
+        #expect(!engine.isInCall)
+        // Whatever is not "free" is a call, as the official client has it (`setCallRuning`).
+        for state in ["incall", "calling", "new-state"] { engine.handleCall(event: .callState(state)); #expect(engine.isInCall) }
+        engine.handleCall(event: .helperUnavailable("gone"))
+        #expect(!engine.isInCall, "a helper that is gone calls nobody")
+        engine.call.busy = true
+        #expect(engine.isInCall)
+        engine.call.busy = false
+        engine.call.incoming = .init(name: "An", avatar: nil, group: false)
+        #expect(engine.isInCall)
+    }
+
+    @Test func theOpenChatFollowsItsLock() {
+        let engine = ZaloEngine()
+        engine.call.nativeRunning = true
+        engine.openConversation("h1")
+        #expect(engine.lockStep(for: "h1") == .none, "nothing is known yet")
+        engine.conversationActions.hiddenKnown = true
+        #expect(engine.lockStep(for: "h1") == .none && engine.lockStep(for: nil) == .none)
+        engine.conversationActions.hiddenIds = ["h1"]
+        #expect(engine.lockStep(for: "h1") == .close)
+        #expect(engine.lockStep(for: "c1") == .none, "another chat is not touched")
+        // Not under a call; once it is over.
+        engine.call.busy = true
+        #expect(engine.lockStep(for: "h1") == .none)
+        engine.call.busy = false
+        #expect(engine.lockStep(for: "h1") == .close)
+        engine.conversationUI.unlock("h1")
+        #expect(engine.lockStep(for: "h1") == .none)
+        // Closed, and then not hidden any more (here or on another device): it opens again by itself.
+        engine.conversationUI.relock()
+        engine.closeConversation()
+        #expect(engine.lockStep(for: "h1") == .none)
+        engine.conversationActions.hiddenIds = []
+        #expect(engine.lockStep(for: "h1") == .open)
+    }
+
     @Test func resettingThePINRemovesEveryFormerlyHiddenChat() {
         let ui = ConversationActionUI()
         ui.unlock("h1")

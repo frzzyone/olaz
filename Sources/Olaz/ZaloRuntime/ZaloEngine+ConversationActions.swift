@@ -431,8 +431,18 @@ extension ZaloEngine {
         Task { _ = await callConversationActionRaw("republish", []) }
     }
 
-    /// A call is running: the open conversation must not be closed under it.
-    var isInCall: Bool { call.busy || call.nativeRunning }
+    /// A call is running or comes in: the open conversation must not be closed under it. The helper runs without one, too; the
+    /// official client's own rule is its state (`setCallRuning("free" !== state)`).
+    var isInCall: Bool { call.busy || call.incoming != nil || (call.nativeState ?? "free") != "free" }
+
+    enum LockStep { case close, open, none }
+    /// What the official client's open chat needs: a locked one must not stay open in it (it would be marked as seen), except
+    /// under a call; one that was closed for that and is not locked any more opens again.
+    func lockStep(for selection: String?) -> LockStep {
+        guard let selection, conversationActions.hiddenKnown else { return .none }
+        if isConversationLocked(selection) { return openConversationId != nil && !isInCall ? .close : .none }
+        return openConversationId == nil ? .open : .none
+    }
 
     // MARK: Page events
 
