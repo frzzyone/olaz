@@ -20,6 +20,9 @@ struct SettingsView: View {
             Tab("Sticker", systemImage: "face.smiling") {
                 SettingsPane(height: 160) { StickerSettingsSection() }
             }
+            Tab("Lưu trữ", systemImage: "archivebox") {
+                SettingsPane(height: 470) { MediaSettings() }
+            }
             Tab("Tài khoản", systemImage: "person.crop.circle") {
                 SettingsPane(height: 400) { AccountSettings() }
             }

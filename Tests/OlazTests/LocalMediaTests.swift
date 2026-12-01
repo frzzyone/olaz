@@ -64,16 +64,16 @@ struct LocalMediaTests {
         await media.use(account: "1")?.value
         #expect(media.file("c", "1", .photo) != nil)
         await media.use(account: "2")?.value
-        #expect(media.file("c", "1", .photo) == nil && MediaLoader.localMediaRoot == nil)
+        #expect(media.file("c", "1", .photo) == nil && MediaLoader.localMediaRoots.isEmpty)
         await media.use(account: "1")?.value
         let engine = ZaloEngine(localMedia: media)
         engine.forgetAccount()
-        #expect(media.file("c", "1", .photo) == nil && MediaLoader.localMediaRoot == nil)
+        #expect(media.file("c", "1", .photo) == nil && MediaLoader.localMediaRoots.isEmpty)
         // An index still being read when the account goes must not come up afterwards.
         let late = media.use(account: "1")
         media.clear()
         await late?.value
-        #expect(media.file("c", "1", .photo) == nil && MediaLoader.localMediaRoot == nil)
+        #expect(media.file("c", "1", .photo) == nil && MediaLoader.localMediaRoots.isEmpty)
     }
 
     @Test(arguments: [["version": "2"], ["root": "relative"], ["root": "/"], ["root": "/nonexistent-olaz"]])
@@ -82,7 +82,7 @@ struct LocalMediaTests {
         try index("1", rows: [("c", "1", "photo", "a/p.jpg")], meta: meta)
         let media = library()
         await media.use(account: "1")?.value
-        #expect(media.file("c", "1", .photo) == nil && MediaLoader.localMediaRoot == nil)
+        #expect(media.file("c", "1", .photo) == nil && MediaLoader.localMediaRoots.isEmpty)
         #expect(media.use(account: "../1") == nil)
     }
 

@@ -21,6 +21,8 @@ final class LocalMedia {
 
     private(set) var account: String?
     private var index: Index?
+    /// What Olaz keeps itself (`MediaKeeper`), beside what was rescued.
+    private var kept: Index?
     @ObservationIgnored private let directory: URL
     @ObservationIgnored private var loading: Task<Void, Never>?
 
@@ -34,13 +36,13 @@ final class LocalMedia {
         guard id != account else { return loading }
         clear()
         account = id
-        guard !id.isEmpty, id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) else { return nil }
+        guard Self.isAccountId(id) else { return nil }
         let url = directory.appendingPathComponent(id + ".sqlite")
         loading = Task { [weak self] in
             let read = await Task.detached(priority: .utility) { Self.read(url, account: id) }.value
             guard let self, self.account == id, let read else { return }
-            MediaLoader.localMediaRoot = read.root
             self.index = read
+            self.setRoots()
         }
         return loading
     }
@@ -50,14 +52,34 @@ final class LocalMedia {
         loading = nil
         account = nil
         index = nil
-        MediaLoader.localMediaRoot = nil
+        kept = nil
+        setRoots()
     }
 
-    /// The file of a message, if there is one and it still is a regular file inside the folder.
+    nonisolated static func isAccountId(_ id: String) -> Bool { !id.isEmpty && id.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) } }
+
+    /// The media folder's content; its path is resolved here, so that links inside cannot lead out of it.
+    func useKept(_ index: Index?) {
+        var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
+        kept = index.map { realpath($0.root, &buffer) != nil ? Index(root: String(cString: buffer), paths: $0.paths) : $0 }
+        setRoots()
+    }
+
+    func addKept(_ conv: String, _ id: String, _ kind: Kind, _ path: String) { kept?.paths[Self.key(conv, id, kind.rawValue)] = path }
+
+    private func setRoots() { MediaLoader.localMediaRoots = [kept?.root, index?.root].compactMap { $0 } }
+
+    /// The file of a message, if there is one and it still is a regular file inside its folder.
     func file(_ conversationId: String, _ messageId: String, _ kind: Kind) -> URL? {
-        guard let index, let path = index.paths[Self.key(conversationId, messageId, kind.rawValue)] else { return nil }
+        Self.file(in: kept, conversationId, messageId, kind) ?? rescued(conversationId, messageId, kind)
+    }
+
+    func rescued(_ conversationId: String, _ messageId: String, _ kind: Kind) -> URL? { Self.file(in: index, conversationId, messageId, kind) }
+
+    private static func file(in index: Index?, _ conversationId: String, _ messageId: String, _ kind: Kind) -> URL? {
+        guard let index, let path = index.paths[key(conversationId, messageId, kind.rawValue)] else { return nil }
         let url = URL(fileURLWithPath: index.root).appendingPathComponent(path)
-        guard Self.isInside(url, root: index.root),
+        guard isInside(url, root: index.root),
               (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true else { return nil }
         return url
     }

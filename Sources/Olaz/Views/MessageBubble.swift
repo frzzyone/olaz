@@ -466,12 +466,14 @@ struct MessageRow: View {
         case .text:
             bubble { textBody(message.text) }
         case .voice(let url, let duration):
-            bubble { VoiceView(url: engine.localMedia.file(message.conversationId, message.id, .voice) ?? url, duration: duration, mine: mine) }
+            bubble { VoiceView(url: engine.localMedia.file(message.conversationId, message.id, .voice) ?? url, duration: duration, mine: mine,
+                               opened: { engine.keepOpened(message.conversationId, message.id, .voice, file: $0) }) }
         case .file(let name, let size, let url):
             // Files are cards, not bubbles: neutral for both sides, no tail.
             VStack(alignment: .leading, spacing: 6) {
                 if let quote = message.quote { QuoteBlock(quote: quote, mine: false) }
-                FileCard(name: name, size: size, url: url, local: engine.localMedia.file(message.conversationId, message.id, .file), mine: false)
+                FileCard(name: name, size: size, url: url, local: engine.localMedia.file(message.conversationId, message.id, .file), mine: false,
+                         opened: { engine.keepOpened(message.conversationId, message.id, .file, file: $0, name: name) })
             }
             .padding(10)
             .cardChrome(radius: 16)
@@ -895,7 +897,7 @@ struct VideoThumb: View {
                 let playable = try await Task.detached(priority: .userInitiated) { () throws -> URL? in
                     VideoPoster.isVideo(file) ? try Self.playableCopy(of: file) : nil
                 }.value
-                if let playable { return playable }
+                if let playable { engine.keepOpened(conversationId, messageId, .video, file: file); return playable }
             } catch {
                 if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled { throw CancellationError() }
             }
@@ -940,6 +942,8 @@ struct VideoThumb: View {
 private final class VoicePlayer: ObservableObject {
     enum State { case idle, loading, playing, paused }
     @Published var state: State = .idle
+    /// Called with the copy that is played.
+    var opened: ((URL) -> Void)?
     private var player: AVPlayer?
     private var endObserver: NSObjectProtocol?
     private var loadTask: Task<Void, Never>?
@@ -965,6 +969,7 @@ private final class VoicePlayer: ObservableObject {
             do {
                 let file = url.isFileURL ? url : try await MediaLoader.shared.localFile(for: url)
                 guard !Task.isCancelled, let self else { return }
+                self.opened?(file)
                 let item = AVPlayerItem(url: file)
                 let p = AVPlayer(playerItem: item)
                 self.player = p
@@ -1008,12 +1013,14 @@ private struct VoiceView: View {
     let url: URL?
     let duration: Int
     let mine: Bool
+    var opened: (URL) -> Void = { _ in }
     @Environment(\.olazTextScale) private var textScale
     @StateObject private var player = VoicePlayer()
 
     var body: some View {
         HStack(spacing: 8) {
             Button {
+                player.opened = opened
                 if let url { player.toggle(url) }
             } label: {
                 ZStack {
@@ -1055,6 +1062,8 @@ struct FileCard: View {
     /// A copy on this Mac already: opened instead of downloading.
     var local: URL?
     let mine: Bool
+    /// Called with the copy that is opened.
+    var opened: (URL) -> Void = { _ in }
     @State private var downloading = false
     @State private var note: String?
 
@@ -1065,6 +1074,7 @@ struct FileCard: View {
         Task {
             defer { downloading = false }
             guard let local = url.isFileURL ? url : try? await MediaLoader.shared.localFile(for: url) else { return }
+            opened(local)
             if ShellOpenPolicy.mayOpenReceived(local, displayName: name) {
                 NSWorkspace.shared.open(local)
             } else {
