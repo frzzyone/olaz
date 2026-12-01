@@ -350,6 +350,7 @@ actor MediaLoader {
         if url.isFileURL {
             // Files the official download path wrote under ZaloDownloads (`resolveMedia`), or our own caches.
             guard Self.isAllowedLocalFile(url) else { throw LoadError.badURL }
+            if Self.localMediaRoots.contains(where: { LocalMedia.isInside(url, root: $0) }) { return try await Self.readLocal(url, limit: Self.localLimit) }
             return try await Task.detached(priority: .userInitiated) {
                 try Data(contentsOf: url, options: .mappedIfSafe)
             }.value
@@ -365,6 +366,43 @@ actor MediaLoader {
                     }
                     return fetched.data
                 }
+            }
+        }
+    }
+
+    /// How long a kept file may take to come. Set by tests only.
+    nonisolated(unsafe) static var localLimit: TimeInterval = 15
+
+    /// Reads that a cloud app has to answer: few, because they cannot be taken back.
+    private nonisolated static let cloudReads: OperationQueue = {
+        let queue = OperationQueue()
+        queue.maxConcurrentOperationCount = 4
+        queue.qualityOfService = .userInitiated
+        return queue
+    }()
+
+    /// A file of the media folder. Its data may be in the cloud only: whoever waits for it waits no longer than `limit`.
+    nonisolated static func readLocal(_ url: URL, limit: TimeInterval) async throws -> Data {
+        try await withCheckedThrowingContinuation { continuation in
+            let done = OSAllocatedUnfairLock(initialState: false)
+            @Sendable func finish(_ result: Result<Data, any Error>) -> Bool {
+                guard done.withLock({ let first = !$0; $0 = true; return first }) else { return false }
+                continuation.resume(with: result)
+                return true
+            }
+            var info = stat()
+            let inCloud = lstat(url.path, &info) != 0 || info.st_mode & S_IFMT != S_IFREG || info.st_flags & UInt32(SF_DATALESS) != 0
+            // Not mapped: the data would only be fetched when it is decoded, where nothing limits the wait.
+            let read: @Sendable () -> Void = {
+                _ = finish(Result {
+                    let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+                    guard fd >= 0 else { throw LoadError.undecodable }
+                    return try FileHandle(fileDescriptor: fd, closeOnDealloc: true).readToEnd() ?? Data()
+                })
+            }
+            if inCloud { cloudReads.addOperation(read) } else { DispatchQueue.global(qos: .userInitiated).async(execute: read) }
+            DispatchQueue.global().asyncAfter(deadline: .now() + limit) {
+                if finish(.failure(LoadError.timedOut)) { LocalMedia.noteUnavailable(url) }
             }
         }
     }

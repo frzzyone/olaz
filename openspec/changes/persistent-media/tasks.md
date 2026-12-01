@@ -10,11 +10,11 @@ Each test must be seen failing first. Writing, names, hidden chats and accounts 
 
 - [x] 2.1 Names and directories. Verify: table tests (separators, `..`, control characters, Unicode forms, case, length, equal names, renamed chat)
 - [x] 2.2 Writer. Verify: tests with links at each level, taken names, a kill between steps, a full disk and another volume
-- [ ] 2.3 Marker and folder states (missing, other, read-only, refused, moved, offloaded, low space). Verify: tests, and that no folder is ever created in place of a missing one
+- [x] 2.3 Marker and folder states (missing, other, read-only, refused, moved, offloaded, low space). Verify: tests, and that no folder is ever created in place of a missing one
 - [x] 2.4 Index of what is kept, beside the rescued one. Verify: accounts, damage, restart, and the `local-media` tests unchanged
 
-- [ ] 2.5 Changing the folder. Verify: tests for interruption, cancel, too little space, a folder with the right and with another marker, and that the old folder is unchanged
-- [ ] 2.6 Streamed files: reading with a time limit, off the main thread, never to check. Verify: tests with a file that blocks on reading
+- [x] 2.5 Changing the folder. Verify: tests for interruption, cancel, too little space, a folder with the right and with another marker, and that the old folder is unchanged
+- [x] 2.6 Streamed files: reading with a time limit, off the main thread, never to check. Verify: tests with a file that blocks on reading
 
 ## 3. Sources
 
@@ -33,7 +33,7 @@ Each test must be seen failing first. Writing, names, hidden chats and accounts 
 ## 5. Interface
 
 - [ ] 5.1 Settings tab: explanation, folder with suggestion and change, on/off, counts, retry, choose a moved folder. Verify: state tests, and labels on every control
-- [ ] 5.2 Bringing in rescued media, with progress and counts. Verify: tests for interruption, duplicates and unlinked files
+- [x] 5.2 Bringing in rescued media, with progress and counts. Verify: tests for interruption, duplicates and unlinked files
 - [ ] 5.3 Log privacy and README. Verify: log test with marked names; review against the spec
 
 ## 6. Integration

@@ -10,7 +10,9 @@ struct MediaItem: Hashable, Sendable {
     var date: Date
     var mine: Bool
     /// The ids the app may know the message by (own messages: client id, others: server id).
-    var ids: [String] { [msgId, cliMsgId].filter { !$0.isEmpty && $0 != "0" } }
+    var ids: [String] { Array(Set([msgId, cliMsgId] + formerIds).filter { !$0.isEmpty && $0 != "0" }) }
+    /// Ids the rescued index has it under that its message does not have any more.
+    var formerIds: [String] = []
 }
 
 /// What is kept for one account: `local-media/<user id>.kept.sqlite`, beside the read-only index of rescued media, which is
@@ -34,6 +36,7 @@ final class KeptMedia: @unchecked Sendable {
                     "CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT)",
                     "CREATE TABLE IF NOT EXISTS media(conv TEXT, id TEXT, kind TEXT, path TEXT, size INTEGER, sha256 TEXT, PRIMARY KEY(conv, id, kind)) WITHOUT ROWID",
                     "CREATE TABLE IF NOT EXISTS items(conv TEXT, msg TEXT, cli TEXT, kind TEXT, date REAL, mine INTEGER, state TEXT, tries INTEGER DEFAULT 0, reason TEXT, seen REAL, PRIMARY KEY(conv, msg)) WITHOUT ROWID",
+                    "CREATE INDEX IF NOT EXISTS media_path ON media(path)",
                     "CREATE TABLE IF NOT EXISTS chats(conv TEXT PRIMARY KEY, folder TEXT UNIQUE)"] {
             guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else { throw Problem.damaged }
         }
@@ -80,7 +83,6 @@ final class KeptMedia: @unchecked Sendable {
     func markKept(_ item: MediaItem, _ kept: MediaFolder.Kept) {
         transaction {
             for id in item.ids { link(item.conv, id, item.kind, kept) }
-            run("UPDATE items SET state = 'kept', reason = NULL WHERE conv = ? AND msg = ?", [item.conv, item.msgId])
         }
     }
 
@@ -107,13 +109,13 @@ final class KeptMedia: @unchecked Sendable {
 
     func counts() -> Counts {
         var c = Counts()
-        for r in rows("SELECT state, COUNT(*) FROM items GROUP BY state") {
+        c.kept = rows("SELECT COUNT(DISTINCT path) FROM media").first.flatMap { $0.first }.flatMap { Int($0) } ?? 0
+        for r in rows("SELECT state, COUNT(*) FROM items WHERE state <> 'kept' GROUP BY state") {
             switch State(rawValue: r[0]) {
-            case .kept: c.kept = Int(r[1]) ?? 0
             case .waiting: c.waiting = Int(r[1]) ?? 0
             case .expired: c.expired = Int(r[1]) ?? 0
             case .failed: c.failed = Int(r[1]) ?? 0
-            case nil: break
+            case .kept, nil: break
             }
         }
         return c
@@ -129,6 +131,14 @@ final class KeptMedia: @unchecked Sendable {
         var all: [String: String] = [:]
         for r in rows("SELECT conv, id, kind, path FROM media") { all[LocalMedia.key(r[0], r[1], r[2])] = r[3] }
         return all
+    }
+
+    /// The same files in another folder; `moved` holds those that have another name there.
+    func switchFolder(to folder: Folder, moved: [String: String]) {
+        transaction {
+            for (old, new) in moved where old != new { run("UPDATE media SET path = ? WHERE path = ?", [new, old]) }
+            set("folder", folder.path); set("folderId", folder.id)
+        }
     }
 
     /// The chat's folder name: chosen once, so a renamed chat keeps it.
@@ -258,9 +268,21 @@ enum ZaloMedia {
         return sqlite3_column_int(statement, 0) == 0
     }
 
+    /// All media messages of a chat, by the ids the app may know them by.
+    static func all(messages directory: URL, conv: String, account: String) -> [String: MediaItem] {
+        guard isChatId(conv) else { return [:] }
+        var found: [String: MediaItem] = [:]
+        for item in (try? messages(in: directory.appendingPathComponent(conv + ".db"), conv: conv, since: .distantPast, account: account)) ?? [] {
+            for id in item.ids { found[id + "|" + item.kind.rawValue] = item }
+        }
+        return found
+    }
+
+    private static func isChatId(_ conv: String) -> Bool { !conv.isEmpty && conv.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) } }
+
     /// One message by an id the app knows it by.
     static func item(messages directory: URL, conv: String, id: String, kind: LocalMedia.Kind, account: String) -> MediaItem? {
-        guard !conv.isEmpty, conv.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) else { return nil }
+        guard isChatId(conv) else { return nil }
         let all = (try? messages(in: directory.appendingPathComponent(conv + ".db"), conv: conv, since: .distantPast, account: account, id: id)) ?? []
         return all.first { $0.kind == kind }
     }

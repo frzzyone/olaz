@@ -1,4 +1,5 @@
 import Foundation
+import os
 import SQLite3
 
 /// Media of this account's messages that is already in a folder on this Mac (rescued from the phone, archived), so that it
@@ -65,7 +66,38 @@ final class LocalMedia {
         setRoots()
     }
 
-    func addKept(_ conv: String, _ id: String, _ kind: Kind, _ path: String) { kept?.paths[Self.key(conv, id, kind.rawValue)] = path }
+    /// Together: each change is drawn.
+    func addKept(_ new: [(conv: String, id: String, kind: Kind, path: String)]) {
+        guard var changed = kept else { return }
+        kept = nil      // one owner, so that the paths are not copied
+        for entry in new { changed.paths[Self.key(entry.conv, entry.id, entry.kind.rawValue)] = entry.path }
+        kept = changed
+    }
+
+    var rescuedPathCount: Int { Set(index?.paths.values.map { $0 } ?? []).count }
+
+    /// The rescued files: one entry for each message and kind, with the ids the message has.
+    struct Rescued: Sendable { var conv: String; var ids: [String]; var kind: Kind; var url: URL }
+    var rescuedRoot: URL? { index.map { URL(fileURLWithPath: $0.root, isDirectory: true) } }
+
+    func rescuedFiles(without keptPaths: [String: String]) -> [Rescued] {
+        guard let index else { return [] }
+        var found: [String: Rescued] = [:]
+        for (key, path) in index.paths where keptPaths[key] == nil {
+            let parts = key.components(separatedBy: "|")
+            guard parts.count == 3, let kind = Kind(rawValue: parts[2]) else { continue }
+            found["\(parts[0])|\(parts[2])|\(path)", default: Rescued(conv: parts[0], ids: [], kind: kind, url: URL(fileURLWithPath: index.root).appendingPathComponent(path))].ids.append(parts[1])
+        }
+        return Array(found.values)
+    }
+
+    // MARK: Files a cloud app does not provide
+
+    private nonisolated static let unavailable = OSAllocatedUnfairLock<[String: Date]>(initialState: [:])
+    /// For a minute the file counts as absent, so that the official client is asked instead.
+    nonisolated static func noteUnavailable(_ url: URL) { unavailable.withLock { $0[url.path] = Date.now.addingTimeInterval(60) } }
+    nonisolated static func isUnavailable(_ url: URL, now: Date = .now) -> Bool { unavailable.withLock { ($0[url.path] ?? .distantPast) > now } }
+    nonisolated static func forgetUnavailable() { unavailable.withLock { $0 = [:] } }
 
     private func setRoots() { MediaLoader.localMediaRoots = [kept?.root, index?.root].compactMap { $0 } }
 
@@ -79,7 +111,7 @@ final class LocalMedia {
     private static func file(in index: Index?, _ conversationId: String, _ messageId: String, _ kind: Kind) -> URL? {
         guard let index, let path = index.paths[key(conversationId, messageId, kind.rawValue)] else { return nil }
         let url = URL(fileURLWithPath: index.root).appendingPathComponent(path)
-        guard isInside(url, root: index.root),
+        guard !isUnavailable(url), isInside(url, root: index.root),
               (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true else { return nil }
         return url
     }
