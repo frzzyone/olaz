@@ -73,6 +73,11 @@ final class ZaloEngine {
     /// `conversations` by id: the adapter posts only the rows that changed (`reset` replaces everything).
     @ObservationIgnored private var conversationIndex: [String: ConversationSummary] = [:]
     private(set) var profile: Profile?
+    /// Media of this account that is already on this Mac (LocalMedia.swift).
+    @ObservationIgnored let localMedia: LocalMedia
+
+    init(localMedia: LocalMedia = LocalMedia()) { self.localMedia = localMedia }
+
     /// Why the session ended, shown on the login screen (e.g. kicked by another PC login).
     private(set) var signOutNotice: String?
     private(set) var clientVersion: String?
@@ -247,7 +252,7 @@ final class ZaloEngine {
         host.onConsole = { [weak self] line in self?.log(line) }
         host.onDiagnostic = { log.write("console " + String($0.prefix(300))) }
         host.bridge.trace = { key, args in
-            guard !key.contains("ZLog"), !key.hasPrefix("$zelectron.store"), !key.hasPrefix("$znode.sqliteHost") else { return }
+            guard EngineLog.logsCall(key) else { return }
             log.write("bridge \(key)\(EngineLog.shape(args))")
         }
         host.bridge.onHandlerError = { key, error in log.write("bridge-error \(key): \(EngineLog.describe(error))") }
@@ -308,6 +313,7 @@ final class ZaloEngine {
     /// permission, the native call helper.
     func forgetAccount() {
         profile = nil
+        localMedia.clear()
         conversations = []
         conversationIndex = [:]
         selfConversationId = nil
@@ -453,6 +459,7 @@ final class ZaloEngine {
                     avatar: (user["avatar"] as? String).flatMap(URL.init(string:)),
                     phone: user["phoneNumber"] as? String
                 )
+                localMedia.use(account: id)
             }
         default:
             break

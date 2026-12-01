@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import os
 import ImageIO
 import Network
 import CoreServices
@@ -751,9 +752,16 @@ actor MediaLoader {
             .appendingPathComponent("SwiftZalo/ZaloData", isDirectory: true).resolvingSymlinksInPath().path,
     ]
 
-    /// A `file://` URL media may be read from: Olaz's own roots and the legacy one.
+    /// The folder of the signed-in account's `LocalMedia`: readable, never deletable.
+    nonisolated static var localMediaRoot: String? {
+        get { localMediaRootStore.withLock { $0 } }
+        set { localMediaRootStore.withLock { $0 = newValue } }
+    }
+    private nonisolated static let localMediaRootStore = OSAllocatedUnfairLock<String?>(initialState: nil)
+
+    /// A `file://` URL media may be read from: Olaz's own roots, the legacy one and the account's local media.
     nonisolated static func isAllowedLocalFile(_ url: URL) -> Bool {
-        isLocalFile(url, under: allowedLocalRoots + legacyLocalRoots)
+        isLocalFile(url, under: allowedLocalRoots + legacyLocalRoots) || localMediaRoot.map { LocalMedia.isInside(url, root: $0) } == true
     }
 
     /// A file Olaz may also delete (a corrupt download to fetch again): its own roots only.

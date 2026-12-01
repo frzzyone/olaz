@@ -1,4 +1,5 @@
 import AVFoundation
+import CryptoKit
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
@@ -136,10 +137,23 @@ final class MediaResolver {
 }
 
 extension ZaloEngine {
+    /// A copy in the account's local media folder; a video there without a thumbnail of its own gets a poster.
+    private func localFile(conversationId: String, messageId: String, kind: MediaKind) async -> URL? {
+        switch kind {
+        case .photo: return localMedia.file(conversationId, messageId, .photo)
+        case .video: return localMedia.file(conversationId, messageId, .video)
+        case .videoThumb:
+            if let thumb = localMedia.file(conversationId, messageId, .videoThumb) { return thumb }
+            guard let video = localMedia.file(conversationId, messageId, .video) else { return nil }
+            return await VideoPoster.poster(for: video, writable: false)
+        }
+    }
+
     /// Runs the official image loader for one message (`window.__zaloChat.resolveMedia`): local copy →
     /// hd/normal/ori candidates through the official download path (incl. the Zalo Cloud fallback) →
     /// "expired" past the official shelf life. Used when the plain CDN link failed to load.
     func resolveMedia(conversationId: String, messageId: String, kind: MediaKind = .photo, force: Bool = false) async -> MediaResolution {
+        if !force, let local = await localFile(conversationId: conversationId, messageId: messageId, kind: kind) { return .file(local) }
         guard host != nil else { return .unavailable }
         let key = "\(conversationId)|\(messageId)|\(kind.rawValue)"
         // A retry after a downloaded file failed to decode: that file is bad, remove it so it is fetched again.
@@ -193,9 +207,17 @@ enum VideoPoster {
         return "video/mp4"
     }
 
-    /// `<file>.poster.jpg` next to the video, generated once.
-    nonisolated static func poster(for video: URL) async -> URL? {
-        let poster = video.appendingPathExtension("poster.jpg")
+    /// `<file>.poster.jpg` next to the video, or in the caches when the video's folder is not Olaz's to write in.
+    nonisolated static func posterURL(for video: URL, writable: Bool) -> URL {
+        guard !writable else { return video.appendingPathExtension("poster.jpg") }
+        let name = SHA256.hash(data: Data(video.path.utf8)).map { String(format: "%02x", $0) }.joined()
+        return FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("Olaz/posters/\(name).jpg")
+    }
+
+    /// The poster of `video`, generated once.
+    nonisolated static func poster(for video: URL, writable: Bool = true) async -> URL? {
+        let poster = posterURL(for: video, writable: writable)
+        try? FileManager.default.createDirectory(at: poster.deletingLastPathComponent(), withIntermediateDirectories: true)
         let fm = FileManager.default
         func modified(_ url: URL) -> Date? { (try? fm.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date }
         if let made = modified(poster), let source = modified(video), made >= source { return poster }

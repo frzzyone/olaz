@@ -162,7 +162,7 @@ final class ZaloMainProcess {
         // Same policy as the main window (`ConsoleHandler.diagnostic`).
         worker.onDiagnostic = { log.write("sw-console " + String($0.prefix(300))) }
         worker.bridge.trace = { key, args in
-            guard !key.contains("ZLog"), !key.hasPrefix("$zelectron.store"), !key.hasPrefix("$znode.sqliteHost") else { return }
+            guard EngineLog.logsCall(key) else { return }
             log.write("sw-bridge \(key)\(EngineLog.shape(args))")
         }
         worker.bridge.onHandlerError = { key, error in log.write("sw-bridge-error \(key): \(EngineLog.describe(error))") }

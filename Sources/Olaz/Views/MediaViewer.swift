@@ -349,7 +349,7 @@ private struct MediaViewerContent: View {
     @ViewBuilder private var media: some View {
         switch item.media {
         case .photo(let url, _, _, let encrypted):
-            RemoteImage(url: url, contentMode: .fit, maxPixelSize: 6144) { ProgressView().controlSize(.large) }
+            RemoteImage(url: engine.localMedia.file(item.conversationId, item.messageId, .photo) ?? url, contentMode: .fit, maxPixelSize: 6144) { ProgressView().controlSize(.large) }
                 // A full-size decode must not push the chat's thumbnails out of the shared cache; it lives as long as the viewer.
                 .uncached()
                 .resolvingWith(first: encrypted) { force in

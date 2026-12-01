@@ -466,12 +466,12 @@ struct MessageRow: View {
         case .text:
             bubble { textBody(message.text) }
         case .voice(let url, let duration):
-            bubble { VoiceView(url: url, duration: duration, mine: mine) }
+            bubble { VoiceView(url: engine.localMedia.file(message.conversationId, message.id, .voice) ?? url, duration: duration, mine: mine) }
         case .file(let name, let size, let url):
             // Files are cards, not bubbles: neutral for both sides, no tail.
             VStack(alignment: .leading, spacing: 6) {
                 if let quote = message.quote { QuoteBlock(quote: quote, mine: false) }
-                FileCard(name: name, size: size, url: url, mine: false)
+                FileCard(name: name, size: size, url: url, local: engine.localMedia.file(message.conversationId, message.id, .file), mine: false)
             }
             .padding(10)
             .cardChrome(radius: 16)
@@ -764,7 +764,8 @@ struct PhotoView: View {
 
     /// The thumbnail, falling back to the official loader (local copy / other source / "expired") when the CDN link is dead.
     var body: some View {
-        RemoteImage(url: url, contentMode: .fill, maxPixelSize: max(size.width, size.height) * 2) {
+        RemoteImage(url: engine.localMedia.file(conversationId, messageId, .photo) ?? url, contentMode: .fill,
+                    maxPixelSize: max(size.width, size.height) * 2) {
             Rectangle().fill(.quaternary).overlay { ProgressView().controlSize(.small) }
         }
         .resolvingWith(first: encrypted) { force in
@@ -778,7 +779,7 @@ struct PhotoView: View {
     }
 
     private func openViewer() {
-        guard url != nil else { return }
+        guard url != nil || engine.localMedia.file(conversationId, messageId, .photo) != nil else { return }
         MediaViewer.shared.show(
             MediaViewerItem(media: .photo(url: url, width: width, height: height, encrypted: encrypted),
                             conversationId: conversationId, messageId: messageId, senderName: senderName, date: date),
@@ -807,10 +808,11 @@ struct VideoThumb: View {
     @State private var loadTask: Task<Void, Never>?
 
     var body: some View {
-        RemoteImage(url: thumbnail, contentMode: .fill, maxPixelSize: 520) {
+        RemoteImage(url: engine.localMedia.file(conversationId, messageId, .videoThumb) ?? thumbnail ?? localVideo, contentMode: .fill, maxPixelSize: 520) {
             Rectangle().fill(.quaternary)
         }
-        .resolvingWith { force in
+        // Encrypted or not, a video that is here needs no request for its preview.
+        .resolvingWith(first: localVideo != nil) { force in
             await engine.resolveMedia(conversationId: conversationId, messageId: messageId, kind: .videoThumb, force: force)
         }
         .onFailure { reason, retry in MediaFailureView(failure: reason, subject: .videoPreview, compact: true, topAligned: true, retry: retry) }
@@ -851,9 +853,11 @@ struct VideoThumb: View {
         .background(.regularMaterial, in: Circle())
     }
 
+    private var localVideo: URL? { engine.localMedia.file(conversationId, messageId, .video) }
+
     private func start() {
         guard phase != .loading else { return }
-        guard let url else { phase = .failed; return }
+        guard let url = url ?? localVideo else { phase = .failed; return }
         let retry = phase == .failed
         phase = .loading
         loadTask = Task {
@@ -883,6 +887,7 @@ struct VideoThumb: View {
     /// decrypts an E2EE video and falls back to Zalo Cloud. Other videos come straight from the CDN first (no wait behind the
     /// photo resolver's queue) and go the official way only when that fails or does not yield a video file.
     private func playableFile(_ url: URL, retry: Bool) async throws -> URL {
+        if !retry, let localVideo { return localVideo }
         if !encrypted {
             do {
                 let file = try await MediaLoader.shared.localFile(for: url)
@@ -958,7 +963,7 @@ private final class VoicePlayer: ObservableObject {
         state = .loading
         loadTask = Task { [weak self] in
             do {
-                let file = try await MediaLoader.shared.localFile(for: url)
+                let file = url.isFileURL ? url : try await MediaLoader.shared.localFile(for: url)
                 guard !Task.isCancelled, let self else { return }
                 let item = AVPlayerItem(url: file)
                 let p = AVPlayer(playerItem: item)
@@ -1047,17 +1052,19 @@ struct FileCard: View {
     let name: String
     let size: Int64
     let url: URL?
+    /// A copy on this Mac already: opened instead of downloading.
+    var local: URL?
     let mine: Bool
     @State private var downloading = false
     @State private var note: String?
 
     private func open() {
-        guard let url, !downloading else { return }
+        guard let url = local ?? url, !downloading else { return }
         downloading = true
         note = nil
         Task {
             defer { downloading = false }
-            guard let local = try? await MediaLoader.shared.localFile(for: url) else { return }
+            guard let local = url.isFileURL ? url : try? await MediaLoader.shared.localFile(for: url) else { return }
             if ShellOpenPolicy.mayOpenReceived(local, displayName: name) {
                 NSWorkspace.shared.open(local)
             } else {
@@ -1084,13 +1091,13 @@ struct FileCard: View {
                 .frame(maxWidth: 200, alignment: .leading)
                 if downloading {
                     ProgressView().controlSize(.small)
-                } else if url != nil {
+                } else if local == nil, url != nil {
                     Image(systemName: "arrow.down.circle").font(.system(size: 16)).opacity(0.8)
                 }
             }
         }
         .buttonStyle(.plain)
-        .disabled(url == nil)
+        .disabled(url == nil && local == nil)
     }
 
     private var symbol: String {

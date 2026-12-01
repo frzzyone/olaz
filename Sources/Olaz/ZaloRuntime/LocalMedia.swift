@@ -1,0 +1,100 @@
+import Foundation
+import SQLite3
+
+/// Media of this account's messages that is already in a folder on this Mac (rescued from the phone, archived), so that it
+/// shows in its chat after Zalo's servers have dropped it. Only looked up and read: never downloaded, written or deleted,
+/// and not reachable from web content.
+///
+/// The index is `Application Support/Olaz/local-media/<user id>.sqlite`:
+///   meta(key, value)             version = 1, account = <user id>, root = absolute path of the folder
+///   media(conv, id, kind, path)  kind = photo | video | videoThumb | voice | file; `path` is relative to the root.
+/// A message has a row per id it can have in the app (own messages: client id, others: server id).
+@MainActor
+@Observable
+final class LocalMedia {
+    enum Kind: String { case photo, video, videoThumb, voice, file }
+
+    struct Index: Sendable {
+        var root: String
+        var paths: [String: String]
+    }
+
+    private(set) var account: String?
+    private var index: Index?
+    @ObservationIgnored private let directory: URL
+    @ObservationIgnored private var loading: Task<Void, Never>?
+
+    init(directory: URL = ZaloPlatform.defaultUserData.deletingLastPathComponent().appendingPathComponent("local-media", isDirectory: true)) {
+        self.directory = directory
+    }
+
+    /// Reads the account's index. Nothing is shown until it is read, and nothing of another account ever.
+    @discardableResult
+    func use(account id: String) -> Task<Void, Never>? {
+        guard id != account else { return loading }
+        clear()
+        account = id
+        guard !id.isEmpty, id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) else { return nil }
+        let url = directory.appendingPathComponent(id + ".sqlite")
+        loading = Task { [weak self] in
+            let read = await Task.detached(priority: .utility) { Self.read(url, account: id) }.value
+            guard let self, self.account == id, let read else { return }
+            MediaLoader.localMediaRoot = read.root
+            self.index = read
+        }
+        return loading
+    }
+
+    func clear() {
+        loading?.cancel()
+        loading = nil
+        account = nil
+        index = nil
+        MediaLoader.localMediaRoot = nil
+    }
+
+    /// The file of a message, if there is one and it still is a regular file inside the folder.
+    func file(_ conversationId: String, _ messageId: String, _ kind: Kind) -> URL? {
+        guard let index, let path = index.paths[Self.key(conversationId, messageId, kind.rawValue)] else { return nil }
+        let url = URL(fileURLWithPath: index.root).appendingPathComponent(path)
+        guard Self.isInside(url, root: index.root),
+              (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true else { return nil }
+        return url
+    }
+
+    nonisolated static func key(_ conversation: String, _ id: String, _ kind: String) -> String { conversation + "|" + id + "|" + kind }
+
+    /// `root` has its links resolved (see `read`); a path that leaves it through `..` or a link is not inside.
+    nonisolated static func isInside(_ url: URL, root: String) -> Bool {
+        var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
+        guard realpath(url.path, &buffer) != nil else { return false }
+        return String(cString: buffer).hasPrefix(root + "/")
+    }
+
+    /// Nil for a missing, damaged or foreign index.
+    nonisolated static func read(_ url: URL, account: String) -> Index? {
+        var db: OpaquePointer?
+        defer { sqlite3_close_v2(db) }
+        guard sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else { return nil }
+        func rows(_ sql: String, _ columns: Int32, _ body: ([String]) -> Void) -> Bool {
+            var statement: OpaquePointer?
+            defer { sqlite3_finalize(statement) }
+            guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { return false }
+            while true {
+                switch sqlite3_step(statement) {
+                case SQLITE_ROW: body((0..<columns).map { sqlite3_column_text(statement, $0).map { String(cString: $0) } ?? "" })
+                case SQLITE_DONE: return true
+                default: return false
+                }
+            }
+        }
+        var meta: [String: String] = [:], paths: [String: String] = [:]
+        guard rows("SELECT key, value FROM meta", 2, { meta[$0[0]] = $0[1] }),
+              meta["version"] == "1", meta["account"] == account, let folder = meta["root"], folder.hasPrefix("/"),
+              rows("SELECT conv, id, kind, path FROM media", 4, { paths[key($0[0], $0[1], $0[2])] = $0[3] }) else { return nil }
+        var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
+        guard realpath(folder, &buffer) != nil else { return nil }
+        let root = String(cString: buffer)
+        return root == "/" ? nil : Index(root: root, paths: paths)
+    }
+}
