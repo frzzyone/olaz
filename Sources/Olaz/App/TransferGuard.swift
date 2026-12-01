@@ -31,6 +31,9 @@ enum TransferGuard {
 }
 
 final class OlazAppDelegate: NSObject, NSApplicationDelegate {
+    /// Messages arrive, and are announced, while other apps are in front: no App Nap. The Mac may go to sleep all the same.
+    private let awake = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "Zalo messages")
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         TransferGuard.terminateReply(confirm: TransferGuard.confirmQuit)
     }
