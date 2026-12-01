@@ -163,6 +163,7 @@ struct MediaSettings: View {
         case .noSpace: return "Ổ đĩa còn dưới 5 GB. Việc lưu sẽ tiếp tục khi có thêm dung lượng."
         case .hiddenUnknown: return "Đang chờ danh sách trò chuyện ẩn từ Zalo."
         case .unreadable: return "Không đọc được danh sách tin nhắn của Zalo, nên chưa lưu được mục mới."
+        case .noDownloader: return "Chưa tìm thấy trình tải của Zalo, nên chưa tải được các mục còn thiếu. Các mục đã có trên máy vẫn được lưu."
         case .damaged: return "Danh sách các mục đã lưu bị hỏng. Các tệp trong thư mục không bị ảnh hưởng."
         }
     }

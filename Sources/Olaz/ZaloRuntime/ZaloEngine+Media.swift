@@ -152,6 +152,27 @@ extension ZaloEngine {
         await mediaKeeper.opened(conversationId, messageId, .photo, file: file)
     }
 
+    /// Asks for an item that is nowhere on this Mac: photos and videos through Zalo's own downloader, files and voice messages
+    /// the way they are downloaded when the user opens them.
+    func fetchMedia(_ item: MediaItem) async -> MediaKeeper.Fetched {
+        guard let host, let data = try? JSONSerialization.data(withJSONObject: [item.conv, item.msgId, item.kind.rawValue]),
+              let args = String(data: data, encoding: .utf8) else { return .notWorking }
+        let media = item.kind == .photo || item.kind == .video
+        let call = media ? "resolveMedia" : "mediaLink"
+        let json = await host.evaluate("const c = window.__zaloChat; if (!c || !c.\(call)) return {state: 'unavailable', reason: 'modules'}; return await c.\(call)(...\(args));") as? [String: Any]
+        guard !media, json?["state"] as? String == "ok", let url = (json?["url"] as? String).flatMap(URL.init(string:)) else { return MediaKeeper.Fetched(json: json) }
+        do {
+            let name = json?["name"] as? String ?? ""
+            return .file(try await MediaLoader.shared.localFile(for: url), name: name.isEmpty ? nil : name)
+        } catch MediaLoader.LoadError.http(let code) {
+            return MediaKeeper.Fetched(json: ["state": "unavailable", "reason": "http-\(code)"])
+        } catch let error as URLError where [.notConnectedToInternet, .networkConnectionLost, .cannotConnectToHost, .dnsLookupFailed].contains(error.code) {
+            return .offline
+        } catch {
+            return .unavailable("other")
+        }
+    }
+
     /// A copy in the account's local media folder; a video there without a thumbnail of its own gets a poster.
     private func localFile(conversationId: String, messageId: String, kind: MediaKind) async -> URL? {
         switch kind {

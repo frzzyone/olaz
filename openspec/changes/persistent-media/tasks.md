@@ -20,13 +20,13 @@ Each test must be seen failing first. Writing, names, hidden chats and accounts 
 
 - [x] 3.1 Native listing of new media ids. Verify: tests on generated databases, including a missing column, a busy database and a chat deleted meanwhile
 - [x] 3.2 Taking what is already there (`ZaloDownloads`, caches, index). Verify: tests that count downloads: none
-- [ ] 3.3 `resolveMedia` for unloaded messages, files and voice. Verify: adapter tests with fake services (plain, encrypted, Zalo Cloud, expired, missing service)
+- [x] 3.3 `resolveMedia` for unloaded messages, files and voice. Verify: adapter tests with fake services (plain, encrypted, Zalo Cloud, expired, missing service)
 - [ ] 3.4 Opened media is kept. Verify: tests for photo, video, voice and file, and that a hidden chat's is not
 
 ## 4. Runner
 
-- [ ] 4.1 Triggers, order, pacing, limit, retry and back-off with an injected clock. Verify: tests that count requests
-- [ ] 4.2 Pauses for calls, phone sync, offline, and the folder states. Verify: tests
+- [x] 4.1 Triggers, order, pacing, limit, retry and back-off with an injected clock. Verify: tests that count requests
+- [x] 4.2 Pauses for calls, phone sync, offline, and the folder states. Verify: tests
 - [x] 4.3 Hidden chats, when queued and before writing. Verify: tests
 - [x] 4.4 Sign-out and second account. Verify: extended account reset test
 

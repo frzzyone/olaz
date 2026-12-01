@@ -602,6 +602,92 @@ private var utc: Calendar {
         #expect(photo?["state"] as? String == "unavailable" && photo?["reason"] as? String == "message" && h.number("videoCalls.length") == 1)
     }
 
+    /// Keeping media: the message is in no loaded chat and in no list, so the official message cache is asked.
+    @Test func aMessageThatIsNotLoadedIsLookedUpOfficially() throws {
+        let h = harness()
+        h.ctx.evaluateScript("""
+        var asked = [], stored = {
+          '31': { msgId: '31', cliMsgId: '131', fromUid: 'u9', toUid: 'g5', msgType: 2, status: 1, sendDttm: 1760000000000, message: { hdUrl: 'https://cdn.example.test/p/h1.jpg' } },
+          '32': { msgId: '32', cliMsgId: '132', fromUid: 'u9', toUid: 'g5', msgType: 18, status: 1, sendDttm: 1760000000000, message: JSON.stringify({ oriUrl: 'https://cdn.example.test/v.mp4' }) },
+          '33': { msgId: '33', cliMsgId: '133', fromUid: 'u9', toUid: 'g6', msgType: 2, status: 1, sendDttm: 1760000000000, message: { hdUrl: 'https://cdn.example.test/p/h1.jpg' } }
+        };
+        exportsList.push({ default: { get messageCache() { return { getMessageAsync: async function (id, conv) { asked.push(conv + ':' + id); return stored[id]; }, getMappedMessagesByConvIdAsync: async function () {} }; } } });
+        """)
+        let photo = h.run("p", "window.__zaloChat.resolveMedia('g5', '31', 'photo')")
+        #expect(photo?["state"] as? String == "ok", "\(String(describing: photo))")
+        let video = h.run("v", "window.__zaloChat.resolveMedia('g5', '32', 'video')")
+        #expect(video?["state"] as? String == "ok" && h.text("typeof videoCalls[0].msg.message") == "object", "\(String(describing: video))")
+        #expect(h.text("JSON.stringify(asked)") == #"["g5:31","g5:32"]"#)
+        // A message of another chat is not this chat's, whatever the cache answers; one that is gone is not invented.
+        #expect(h.run("o", "window.__zaloChat.resolveMedia('g5', '33', 'photo')")?["reason"] as? String == "message")
+        #expect(h.run("g", "window.__zaloChat.resolveMedia('g5', '99', 'photo')")?["reason"] as? String == "message")
+    }
+
+    /// Files and voice messages are downloaded by Olaz, as when the user opens them: the adapter says from where.
+    @Test func theLinkOfAFileOrVoiceMessage() throws {
+        let h = harness()
+        h.ctx.evaluateScript("""
+        var stored = {
+          '41': { msgId: '41', cliMsgId: '141', fromUid: 'u9', toUid: 'g5', msgType: 19, status: 1, sendDttm: 1760000000000,
+                  message: { title: 'Hợp đồng.pdf', href: 'https://cdn.example.test/f/41', params: JSON.stringify({ fileSize: '10', fileExt: 'pdf' }) } },
+          '42': { msgId: '42', cliMsgId: '142', fromUid: 'u9', toUid: 'g5', msgType: 3, status: 1, sendDttm: 1760000000000, message: { m4a: 'https://cdn.example.test/v/42.aac', href: 'https://cdn.example.test/v/42.aac' } },
+          '43': { msgId: '43', cliMsgId: '143', fromUid: 'u9', toUid: 'g5', msgType: 19, status: 1, e2eeStatus: 3001, sendDttm: 1760000000000, message: { title: 'x.pdf', href: 'https://cdn.example.test/f/43' } },
+          '44': { msgId: '44', cliMsgId: '144', fromUid: 'u9', toUid: 'g5', msgType: 2, status: 1, sendDttm: 1760000000000, message: { hdUrl: 'https://cdn.example.test/p/h1.jpg' } }
+        };
+        exportsList.push({ default: { get messageCache() { return { getMessageAsync: async function (id) { return stored[id]; }, getMappedMessagesByConvIdAsync: async function () {} }; } } });
+        """)
+        let file = h.run("f", "window.__zaloChat.mediaLink('g5', '41')")
+        #expect(file?["state"] as? String == "ok" && file?["url"] as? String == "https://cdn.example.test/f/41" && file?["name"] as? String == "Hợp đồng.pdf", "\(String(describing: file))")
+        let voice = h.run("v", "window.__zaloChat.mediaLink('g5', '42')")
+        #expect(voice?["state"] as? String == "ok" && (voice?["url"] as? String)?.hasSuffix("42.aac") == true, "\(String(describing: voice))")
+        // Its bytes are ciphertext: not kept as if they were the file.
+        #expect(h.run("e", "window.__zaloChat.mediaLink('g5', '43')")?["reason"] as? String == "e2ee")
+        #expect(h.run("p", "window.__zaloChat.mediaLink('g5', '44')")?["reason"] as? String == "kind")
+        #expect(h.run("g", "window.__zaloChat.mediaLink('g5', '99')")?["reason"] as? String == "message")
+    }
+
+    /// After a start no chat is open: there is no chat box, and keeping media needs none. (Seen live: it waited for one.)
+    @Test func noChatHasToBeOpen() throws {
+        let h = harness()
+        h.ctx.evaluateScript("""
+        hub.chatboxController = null;
+        var stored = {
+          '31': { msgId: '31', cliMsgId: '131', fromUid: 'u9', toUid: 'g5', msgType: 2, status: 1, sendDttm: 1760000000000, message: { hdUrl: 'https://cdn.example.test/p/h1.jpg' } },
+          '32': { msgId: '32', cliMsgId: '132', fromUid: 'u9', toUid: 'g5', msgType: 18, status: 1, sendDttm: 1760000000000, message: { oriUrl: 'https://cdn.example.test/v.mp4' } },
+          '41': { msgId: '41', cliMsgId: '141', fromUid: 'u9', toUid: 'g5', msgType: 19, status: 1, sendDttm: 1760000000000, message: { title: 'a.pdf', href: 'https://cdn.example.test/f/41' } }
+        };
+        exportsList.push({ default: { get messageCache() { return { getMessageAsync: async function (id) { return stored[id]; }, getMappedMessagesByConvIdAsync: async function () {} }; } } });
+        """)
+        for (call, what) in [("resolveMedia('g5', '31', 'photo')", "photo"), ("resolveMedia('g5', '32', 'video')", "video"), ("mediaLink('g5', '41')", "file")] {
+            let answer = h.run(what, "window.__zaloChat.\(call)")
+            #expect(answer?["state"] as? String == "ok", "\(what): \(String(describing: answer))")
+        }
+    }
+
+    /// Module "MPLC" exports a holder: the cache in it is made at login, and anew for another account. (Seen live: the holder
+    /// itself was expected to be the cache, and none was found.)
+    @Test func theCacheIsReadFromItsHolderEachTime() {
+        let h = harness()
+        h.ctx.evaluateScript("""
+        var current, holder = { get messageCache() { return current; } };
+        var cacheOf = function (url) { return { getMessageAsync: async function (id) {
+          return { msgId: id, toUid: 'g5', fromUid: 'u9', msgType: 19, status: 1, sendDttm: 1760000000000, message: { title: 'a.pdf', href: url } };
+        }, getMappedMessagesByConvIdAsync: async function () {} }; };
+        exportsList.push({ default: holder });
+        """)
+        #expect(h.run("none", "window.__zaloChat.mediaLink('g5', '1')")?["reason"] as? String == "modules")
+        for account in ["1", "2"] {
+            h.ctx.evaluateScript("current = cacheOf('https://cdn.example.test/\(account)')")
+            #expect(h.run("a" + account, "window.__zaloChat.mediaLink('g5', '1')")?["url"] as? String == "https://cdn.example.test/" + account)
+        }
+    }
+
+    @Test func withoutTheOfficialCacheNothingIsLookedUp() {
+        let h = harness()
+        #expect(h.run("p", "window.__zaloChat.resolveMedia('g5', '31', 'photo')")?["reason"] as? String == "modules")
+        #expect(h.run("f", "window.__zaloChat.mediaLink('g5', '41')")?["reason"] as? String == "modules")
+    }
+
     @Test func aPersonalCloudVideoWithoutItsKeyIsNotDownloaded() {
         let h = harness()
         _ = h.run("list", "window.__zaloMediaStore.page('u2', 'images', null, 30)")
@@ -615,7 +701,7 @@ private var utc: Calendar {
         let h = harness()
         _ = h.run("list", "window.__zaloMediaStore.page('u2', 'images', null, 30)")
         let result = h.run("x", "window.__zaloChat.resolveMedia('u2', 'never-listed', 'photo')")
-        #expect(result?["state"] as? String == "unavailable" && result?["reason"] as? String == "message")
+        #expect(result?["state"] as? String == "unavailable" && result?["reason"] as? String == "modules")
         #expect(h.number("seen.length") == 0)
     }
 }

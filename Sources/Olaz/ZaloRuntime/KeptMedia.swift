@@ -40,6 +40,8 @@ final class KeptMedia: @unchecked Sendable {
                     "CREATE TABLE IF NOT EXISTS chats(conv TEXT PRIMARY KEY, folder TEXT UNIQUE)"] {
             guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else { throw Problem.damaged }
         }
+        // Made before fetching existed: fails, unnoticed, where the column is there.
+        sqlite3_exec(db, "ALTER TABLE items ADD COLUMN next REAL DEFAULT 0", nil, nil, nil)
         if let version = meta("version") {
             guard version == "1", meta("account") == account else { throw Problem.foreign }
         } else {
@@ -57,6 +59,40 @@ final class KeptMedia: @unchecked Sendable {
         set { transaction { set("folder", newValue?.path); set("folderId", newValue?.id) } }
     }
 
+    // MARK: Fetching
+
+    /// No fetch before this, since the server pushed back; doubles each time, up to a day.
+    private(set) var pausedUntil: Date {
+        get { Date(timeIntervalSince1970: meta("pausedUntil").flatMap(Double.init) ?? 0) }
+        set { set("pausedUntil", String(newValue.timeIntervalSince1970)) }
+    }
+
+    func pushedBack(now: Date) {
+        let pause = min(86400, max(3600, (meta("pause").flatMap(Double.init) ?? 0) * 2))
+        transaction { set("pause", String(pause)); pausedUntil = now.addingTimeInterval(pause) }
+    }
+
+    func fetchWorked() { if meta("pause") != nil { set("pause", nil) } }
+
+    /// Fetches of the last 24 hours, counted from the first of them.
+    func fetches(now: Date) -> Int {
+        guard let start = meta("dayStart").flatMap(Double.init), now.timeIntervalSince1970 - start < 86400 else { return 0 }
+        return meta("dayCount").flatMap { Int($0) } ?? 0
+    }
+
+    func countFetch(now: Date) {
+        let count = fetches(now: now)
+        transaction {
+            if count == 0 { set("dayStart", String(now.timeIntervalSince1970)) }
+            set("dayCount", String(count + 1))
+        }
+    }
+
+    /// What may be asked for now: not seen a moment ago, and not tried a moment ago.
+    func due(now: Date, grace: TimeInterval) -> [MediaItem] {
+        items("state = 'waiting' AND seen <= \(now.timeIntervalSince1970 - grace) AND next <= \(now.timeIntervalSince1970)").map(\.item)
+    }
+
     // MARK: Items
 
     /// Adds what is not known yet. An item whose media is kept already (it was opened) counts as kept.
@@ -72,8 +108,10 @@ final class KeptMedia: @unchecked Sendable {
     }
 
     /// What waits, newest first, with the time it was first seen.
-    func waiting() -> [(item: MediaItem, seen: Date, tries: Int)] {
-        rows("SELECT conv, msg, cli, kind, date, mine, seen, tries FROM items WHERE state = 'waiting' ORDER BY date DESC").compactMap { r in
+    func waiting() -> [(item: MediaItem, seen: Date, tries: Int)] { items("state = 'waiting'") }
+
+    private func items(_ condition: String) -> [(item: MediaItem, seen: Date, tries: Int)] {
+        rows("SELECT conv, msg, cli, kind, date, mine, seen, tries FROM items WHERE \(condition) ORDER BY date DESC").compactMap { r in
             guard let kind = LocalMedia.Kind(rawValue: r[3]), let date = Double(r[4]), let seen = Double(r[6]) else { return nil }
             return (MediaItem(conv: r[0], msgId: r[1], cliMsgId: r[2], kind: kind, date: Date(timeIntervalSince1970: date), mine: r[5] == "1"),
                     Date(timeIntervalSince1970: seen), Int(r[7]) ?? 0)
@@ -96,13 +134,13 @@ final class KeptMedia: @unchecked Sendable {
         run("UPDATE items SET state = 'expired', reason = ? WHERE conv = ? AND msg = ?", [reason, item.conv, item.msgId])
     }
 
-    /// Failed for good after three tries.
-    func mark(_ item: MediaItem, failed reason: String) {
-        run("UPDATE items SET tries = tries + 1, reason = ?, state = CASE WHEN tries + 1 >= ? THEN 'failed' ELSE 'waiting' END WHERE conv = ? AND msg = ?",
+    /// Failed for good after three tries; asked for again after an hour, then after two.
+    func mark(_ item: MediaItem, failed reason: String, now: Date = .now) {
+        run("UPDATE items SET next = \(now.timeIntervalSince1970) + 3600 * (tries + 1), tries = tries + 1, reason = ?, state = CASE WHEN tries + 1 >= ? THEN 'failed' ELSE 'waiting' END WHERE conv = ? AND msg = ?",
             [reason, Self.maxTries, item.conv, item.msgId])
     }
 
-    func retryFailed() { run("UPDATE items SET state = 'waiting', tries = 0 WHERE state = 'failed'", []) }
+    func retryFailed() { run("UPDATE items SET state = 'waiting', tries = 0, next = 0 WHERE state = 'failed'", []) }
 
     /// An item that must leave no trace (its chat is hidden now).
     func forgetWaiting(conv: String) { run("DELETE FROM items WHERE conv = ? AND state <> 'kept'", [conv]) }

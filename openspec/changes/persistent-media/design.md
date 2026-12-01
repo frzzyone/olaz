@@ -20,7 +20,7 @@ Read in the code and measured on 2026-11-30:
 
 1. **Copy what is there, fetch only the rest.** Every few minutes and on each trigger: list new media ids natively, take the file from `ZaloDownloads`, the caches or the local index, and ask the official downloader only for what is missing after five minutes. *Alternative:* download everything again: more requests for the same result.
 2. **Listing is native and by id.** `SELECT msgId, cliMsgId, msgType, sendDttm, fromUid` since the last position, per chat whose database file changed. Reading goes through `SQLiteHost`'s read-only connections, never a second writer. *Alternative:* `media-store` pages: no voice messages, and they mark the chat active in Zalo's client.
-3. **The official downloader for the rest.** `resolveMedia` finds messages with `getMessagesByMsgIds` when they are not loaded, and gains the kinds `file` and `voice`. No request is built by Olaz, which keeps it inside `reanalysis/wire-fingerprint.md`.
+3. **The official downloader for the rest.** `resolveMedia` finds messages with `getMessagesByMsgIds` when they are not loaded, and gains the kinds `file` and `voice`. For photos and videos no request is built by Olaz, which keeps it inside `reanalysis/wire-fingerprint.md`. Built instead: the message is looked up with `getMessageAsync(msgId, conversation)` of the official message cache, which leaves out deleted messages; files and voice messages are downloaded by `MediaLoader`, the path they take when the user opens them. An encrypted file is left alone.
 4. **An index of its own beside the rescued one** (`<account>.kept.sqlite`, instead of a format 2 that replaces format 1): `meta`, `media(conv, id, kind, path, size, sha256)`, `items(conv, msg, cli, kind, date, mine, state, tries, reason, seen)`, `chats(conv, folder)`. The rescued index is never changed, so there is nothing to migrate back. Kept media is looked up first, then rescued.
 5. **Writing.** `.<uuid>.part` in the target directory, copied (a clone on the same volume), synced, size and SHA-256 compared with the source, dated, marked as a download, then renamed with `RENAME_EXCL`; where the volume lacks that, the final name is created exclusively and removed again if the copy fails. Directories are opened with `openat` and `O_NOFOLLOW` from the folder's descriptor. The only files ever removed are those and Olaz's own `.part` files.
 6. **Names.** `<chat name>/<yyyy-MM>/<yyyy-MM-dd HH.mm.ss> <me or them>[ document name] <short hash>.<ext>`. A chat folder's name is chosen once and stored; a second chat of that name gets a short hash. NFC, at most 200 bytes, no separators, control characters or leading dots. The hash is keyed, so it shows no ids.
@@ -60,3 +60,9 @@ With the real rescued index and message databases, into a scratch folder on the 
 
 A change of folder also copies what was kept from a chat before it was hidden, because leaving it behind would lose it from the app; the confirmation says so for a cloud folder.
 
+
+## Fetched live (2026-12-01)
+
+The 28 items Zalo's client had not downloaded (26 photos, a video, a document; all received in groups, up to 13 days old): all kept in one round of under four minutes, no failure, no 401/403/429. The files match the hashes in the index, every photo decodes, the video and the document have the right type. No chat was opened.
+
+Three mistakes were found only live, because the tests faked the parts concerned: the running call helper counted as a call; the adapter waited for an open chat (harmless, but not the cause it was taken for); the message cache is in a holder, and the holder was taken for the cache. A missing part is now named in the log. A round that finds no downloader still counts one fetch of the day: too many is the safe direction.

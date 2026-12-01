@@ -877,6 +877,351 @@ private final class Scene {
     }
 }
 
+/// What Zalo's client did not download is asked for, gently. The clock and the fetching are made up.
+@Suite(.serialized) @MainActor struct MediaKeeperFetchTests {
+    @MainActor private final class World {
+        let s: Scene
+        var now: Date
+        var asked: [String] = [], pauses: [TimeInterval] = []
+        var answer: (MediaItem) -> MediaKeeper.Fetched = { _ in .unavailable("x") }
+        var busy = false
+        init() throws {
+            s = try Scene()
+            now = s.now
+            s.keeper.surroundings.now = { [unowned self] in now }
+            s.keeper.surroundings.sleep = { [unowned self] in pauses.append($0); now += $0 }
+            s.keeper.surroundings.isBusy = { [unowned self] in busy }
+            s.keeper.surroundings.fetch = { [unowned self] item in asked.append(item.msgId); return answer(item) }
+        }
+        /// A photo as the official downloader would have saved it.
+        func photo(_ id: String) -> MediaKeeper.Fetched {
+            let url = s.base.appendingPathComponent("fetched-\(id)")
+            try? (Scene.jpeg + Data(id.utf8)).write(to: url)
+            return .file(url, name: nil)
+        }
+        /// Waits long enough for items to be asked for.
+        func later(_ seconds: TimeInterval = 301) async { now += seconds; await s.keeper.pass() }
+    }
+
+    @Test func whatIsMissingIsFetchedAfterAFewMinutesNewestFirst() async throws {
+        let w = try World(); defer { w.s.end() }
+        w.answer = { w.photo($0.msgId) }
+        w.s.message("g1", 1, age: 3000); w.s.message("7", 2, age: 1000); w.s.message("g1", 3, age: 2000)
+        try await w.s.on()
+        await w.s.keeper.pass()
+        #expect(w.asked.isEmpty, "Zalo's client gets time to do it")
+        await w.later(200)
+        #expect(w.asked.isEmpty)
+        await w.later(101)
+        #expect(w.asked == ["2", "3", "1"] && w.s.keeper.counts == .init(kept: 3) && w.s.keeper.status == .idle, "\(w.asked)")
+        #expect(w.s.localMedia.file("g1", "1", .photo) != nil)
+        // One at a time, with a pause before each but the first.
+        #expect(w.pauses.count == 2 && w.pauses.allSatisfy { (3...8).contains($0) }, "\(w.pauses)")
+        await w.later()
+        #expect(w.asked.count == 3, "nothing twice")
+    }
+
+    @Test func nothingIsFetchedWhileItIsOff() async throws {
+        let w = try World(); defer { w.s.end() }
+        w.s.message("g1", 1)
+        try await w.s.on()
+        await w.s.keeper.pass()
+        w.s.keeper.turnOff()
+        await w.later()
+        #expect(w.asked.isEmpty)
+    }
+
+    @Test func whatIsHereIsNotFetched() async throws {
+        let w = try World(); defer { w.s.end() }
+        w.s.message("g1", 1)
+        try await w.s.on()
+        await w.s.keeper.pass()
+        try w.s.downloaded("g1", 1)
+        await w.later()
+        #expect(w.asked.isEmpty && w.s.keeper.counts == .init(kept: 1))
+    }
+
+    @Test func expiredItemsAreNotAskedForAgain() async throws {
+        let w = try World(); defer { w.s.end() }
+        w.answer = { _ in .expired }
+        w.s.message("g1", 1)
+        try await w.s.on()
+        await w.s.keeper.pass(); await w.later()
+        #expect(w.s.keeper.counts == .init(expired: 1) && w.asked == ["1"])
+        for _ in 0..<5 { await w.later(90000) }
+        #expect(w.asked == ["1"])
+    }
+
+    @Test func otherFailuresAreTriedThreeTimesWithTimeBetween() async throws {
+        let w = try World(); defer { w.s.end() }
+        w.s.message("g1", 1)
+        try await w.s.on()
+        await w.s.keeper.pass(); await w.later()
+        #expect(w.asked.count == 1)
+        await w.later(1800)
+        #expect(w.asked.count == 1, "not every round")
+        await w.later(1801)
+        #expect(w.asked.count == 2 && w.s.keeper.counts == .init(waiting: 1))
+        await w.later(3600)
+        #expect(w.asked.count == 2, "longer the second time")
+        await w.later(3601)
+        #expect(w.asked.count == 3 && w.s.keeper.counts == .init(failed: 1))
+        let failed = w.now
+        await w.later(90000)
+        #expect(w.asked.count == 3)
+        w.now = failed
+        // By hand it starts over, at once.
+        w.answer = { w.photo($0.msgId) }
+        w.s.keeper.retryFailed()
+        await w.s.keeper.pass()
+        #expect(w.asked.count == 4 && w.s.keeper.counts == .init(kept: 1))
+    }
+
+    @Test func aRefusalStopsFetchingLongerEachTime() async throws {
+        let w = try World(); defer { w.s.end() }
+        w.answer = { _ in .pushedBack("http-429") }
+        for id in 1...5 { w.s.message("g1", id) }
+        try await w.s.on()
+        await w.s.keeper.pass(); await w.later()
+        #expect(w.asked.count == 1, "the others are not asked for")
+        #expect(w.s.keeper.counts == .init(waiting: 5), "and it is not counted against the item")
+        var hours = 1.0
+        for _ in 0..<7 {
+            let before = w.asked.count
+            await w.later(hours * 3600 - 10)
+            #expect(w.asked.count == before, "\(hours) h")
+            await w.later(11)
+            #expect(w.asked.count == before + 1, "\(hours) h over")
+            hours = min(24, hours * 2)
+        }
+        // A restart does not shorten it.
+        let before = w.asked.count
+        w.s.keeper.clear(); w.s.keeper.use(account: "1")
+        await w.later(3600)
+        #expect(w.asked.count == before)
+        // Once it works again, the next refusal starts at an hour.
+        w.answer = { w.photo($0.msgId) }
+        await w.later(24 * 3600)
+        #expect(w.s.keeper.counts == .init(kept: 5))
+        w.answer = { _ in .pushedBack("http-429") }
+        w.s.message("g1", 9, age: 0)
+        await w.s.keeper.pass(); await w.later()
+        let refused = w.asked.count
+        await w.later(3590)
+        #expect(w.asked.count == refused)
+        await w.later(11)
+        #expect(w.asked.count == refused + 1)
+    }
+
+    @Test func thereIsADailyLimit() async throws {
+        let w = try World(); defer { w.s.end() }
+        w.answer = { w.photo($0.msgId) }
+        for id in 1...310 { w.s.message("g1", id, age: Double(id)) }
+        try await w.s.on()
+        await w.s.keeper.pass(); await w.later()
+        #expect(w.asked.count == 300 && w.s.keeper.counts == .init(kept: 300, waiting: 10))
+        w.s.keeper.clear(); w.s.keeper.use(account: "1")
+        await w.later(3600)
+        #expect(w.asked.count == 300, "a restart does not start it over")
+        await w.later(24 * 3600)
+        #expect(w.asked.count == 310 && w.s.keeper.counts == .init(kept: 310))
+    }
+
+    @Test func callsAndSyncsComeFirst() async throws {
+        let w = try World(); defer { w.s.end() }
+        w.answer = { w.photo($0.msgId) }
+        for id in 1...3 { w.s.message("g1", id) }
+        w.busy = true
+        try await w.s.on()
+        await w.s.keeper.pass(); await w.later()
+        #expect(w.asked.isEmpty && w.s.keeper.counts == .init(waiting: 3))
+        // One that starts meanwhile, too.
+        w.busy = false
+        w.answer = { w.busy = true; return w.photo($0.msgId) }
+        await w.later()
+        #expect(w.asked.count == 1)
+        w.busy = false
+        // Or during the pause before the next.
+        w.answer = { w.photo($0.msgId) }
+        w.s.keeper.surroundings.sleep = { _ in w.busy = true }
+        await w.later()
+        #expect(w.asked.count == 2)
+        w.busy = false
+        await w.later()
+        #expect(w.asked.count == 3)
+    }
+
+    @Test func offlineCountsAgainstNothing() async throws {
+        let w = try World(); defer { w.s.end() }
+        w.answer = { _ in .offline }
+        for id in 1...3 { w.s.message("g1", id) }
+        try await w.s.on()
+        await w.s.keeper.pass()
+        for _ in 0..<6 { await w.later() }
+        #expect(w.asked.count == 6 && w.s.keeper.counts == .init(waiting: 3), "one attempt a round")
+        w.answer = { w.photo($0.msgId) }
+        await w.later()
+        #expect(w.s.keeper.counts == .init(kept: 3))
+    }
+
+    @Test func aMissingDownloaderIsShown() async throws {
+        let w = try World(); defer { w.s.end() }
+        w.answer = { _ in .notWorking }
+        w.s.message("g1", 1); w.s.message("g1", 2); try w.s.downloaded("g1", 2)
+        try await w.s.on()
+        await w.s.keeper.pass(); await w.later()
+        #expect(w.s.keeper.status == .paused(.noDownloader) && w.s.keeper.counts == .init(kept: 1, waiting: 1), "what is here is kept all the same")
+        #expect(MediaSettings.text(w.s.keeper.status) != nil)
+        w.answer = { w.photo($0.msgId) }
+        await w.later()
+        #expect(w.s.keeper.status == .idle && w.s.keeper.counts == .init(kept: 2))
+    }
+
+    // MARK: Hidden chats, accounts
+
+    @Test func hiddenChatsAreNotAskedFor() async throws {
+        let w = try World(); defer { w.s.end() }
+        w.answer = { w.photo($0.msgId) }
+        w.s.message("g1", 1, age: 10); w.s.message("7", 2, age: 20)
+        try await w.s.on()
+        await w.s.keeper.pass()
+        // Hidden while the other is fetched.
+        w.answer = { w.s.hidden = ["7"]; return w.photo($0.msgId) }
+        await w.later()
+        #expect(w.asked == ["1"] && w.s.files.count == 1)
+    }
+
+    @Test func aChatHiddenDuringItsFetchIsNotWritten() async throws {
+        let w = try World(); defer { w.s.end() }
+        w.s.message("7", 1)
+        try await w.s.on()
+        await w.s.keeper.pass()
+        w.answer = { w.s.hidden = ["7"]; return w.photo($0.msgId) }
+        await w.later()
+        #expect(w.asked == ["1"] && w.s.files.isEmpty)
+        // Nor is it remembered as failed.
+        await w.later()
+        #expect(w.s.keeper.counts == .init())
+    }
+
+    @Test func signingOutDuringAFetchStopsIt() async throws {
+        let w = try World(); defer { w.s.end() }
+        for id in 1...5 { w.s.message("g1", id) }
+        try await w.s.on()
+        await w.s.keeper.pass()
+        w.answer = { w.s.keeper.clear(); return w.photo($0.msgId) }
+        await w.later()
+        #expect(w.asked.count == 1 && w.s.files.isEmpty)
+        w.s.keeper.use(account: "1")
+        #expect(w.s.keeper.counts == .init(waiting: 5))
+        // Nor does the answer of the old account's fetch count against its item.
+        w.answer = { _ in w.s.keeper.clear(); return .unavailable("gone") }
+        await w.s.keeper.pass()
+        w.s.keeper.use(account: "1")
+        let before = w.asked.count
+        w.answer = { w.photo($0.msgId) }
+        await w.s.keeper.pass()
+        #expect(w.asked.count == before + 5 && w.s.keeper.counts == .init(kept: 5))
+    }
+
+    @Test func copyingDoesNotWaitForFetching() async throws {
+        let w = try World(); defer { w.s.end() }
+        for id in 1...50 { w.s.message("g1", id) }
+        try await w.s.on()
+        await w.s.keeper.pass()
+        var copy: Task<Void, Never>?
+        w.answer = { if copy == nil { copy = Task { await w.s.keeper.bringIn() } }; return w.photo($0.msgId) }
+        await w.later()
+        await copy?.value
+        #expect(w.asked.count < 10, "\(w.asked.count)")
+    }
+
+    @Test func whatWasFetchedIsCheckedLikeAnythingElse() async throws {
+        let w = try World(); defer { w.s.end() }
+        let page = w.s.base.appendingPathComponent("page")
+        try Data("<html>".utf8).write(to: page)
+        w.answer = { _ in .file(page, name: nil) }
+        w.s.message("g1", 1)
+        try await w.s.on()
+        await w.s.keeper.pass(); await w.later()
+        #expect(w.s.files.isEmpty && w.s.keeper.counts == .init(waiting: 1))
+        await w.later(4000); await w.later(9000)
+        #expect(w.asked.count == 3 && w.s.keeper.counts == .init(failed: 1))
+    }
+
+    @Test func aFetchedDocumentHasItsName() async throws {
+        let w = try World(); defer { w.s.end() }
+        let file = w.s.base.appendingPathComponent("cache-0123")
+        try Data("%PDF".utf8).write(to: file)
+        w.answer = { _ in .file(file, name: "Hợp đồng.pdf") }
+        w.s.message("g1", 1, type: 19)
+        try await w.s.on()
+        await w.s.keeper.pass(); await w.later()
+        #expect(w.s.files.count == 1 && w.s.files[0].precomposedStringWithCanonicalMapping.contains("Hợp đồng") && w.s.files[0].hasSuffix(".pdf"))
+    }
+
+    /// The index made before fetching existed.
+    @Test func anOlderIndexIsTakenOver() async throws {
+        let w = try World(); defer { w.s.end() }
+        w.s.keeper.clear()
+        let dir = w.s.base.appendingPathComponent("index")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        _ = try MediaFolder.create(at: w.s.folder, account: "1")
+        let id = try MediaFolder.open(at: w.s.folder, account: "1").marker.id
+        var db: OpaquePointer?
+        sqlite3_open(dir.appendingPathComponent("1.kept.sqlite").path, &db)
+        #expect(sqlite3_exec(db, """
+            CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
+            CREATE TABLE media(conv TEXT, id TEXT, kind TEXT, path TEXT, size INTEGER, sha256 TEXT, PRIMARY KEY(conv, id, kind)) WITHOUT ROWID;
+            CREATE TABLE items(conv TEXT, msg TEXT, cli TEXT, kind TEXT, date REAL, mine INTEGER, state TEXT, tries INTEGER DEFAULT 0, reason TEXT, seen REAL, PRIMARY KEY(conv, msg)) WITHOUT ROWID;
+            CREATE TABLE chats(conv TEXT PRIMARY KEY, folder TEXT UNIQUE);
+            INSERT INTO meta VALUES('version','1'),('account','1'),('on','1'),('folder','\(w.s.folder.path)'),('folderId','\(id)');
+            INSERT INTO items VALUES('g1','1','\(Scene.cli(1))','photo',\(w.s.now.timeIntervalSince1970 - 100),0,'waiting',0,NULL,\(w.s.now.timeIntervalSince1970 - 9000));
+            """, nil, nil, nil) == SQLITE_OK)
+        sqlite3_close(db)
+        w.answer = { w.photo($0.msgId) }
+        w.s.keeper.use(account: "1")
+        #expect(w.s.keeper.counts == .init(waiting: 1))
+        await w.s.keeper.pass()
+        #expect(w.asked == ["1"] && w.s.keeper.counts == .init(kept: 1))
+    }
+
+    /// What the app itself calls busy. Zalo's call helper runs from the start, call or not.
+    @Test func theRunningCallHelperIsNotACall() {
+        let engine = ZaloEngine()
+        func busy() -> Bool { engine.mediaKeeper.surroundings.isBusy() }
+        #expect(!busy())
+        engine.call.nativeRunning = true
+        #expect(!busy(), "seen live: fetching never started")
+        engine.call.busy = true
+        #expect(busy())
+        engine.call.busy = false
+        engine.call.incoming = .init(name: "An", avatar: nil, group: false)
+        #expect(busy())
+        engine.call.incoming = nil
+        for phase in [MessageTransferState.Phase.waitingForPhone, .transferring] {
+            engine.transfer = MessageTransferState(phase: phase, syncedConversations: 0)
+            #expect(busy())
+        }
+        engine.transfer = MessageTransferState(phase: .finished, syncedConversations: 0)
+        #expect(!busy())
+    }
+
+    @Test func answersOfTheAdapter() {
+        func fetched(_ json: [String: Any]?) -> MediaKeeper.Fetched { MediaKeeper.Fetched(json: json) }
+        #expect(fetched(["state": "ok", "path": "/a/b"]) == .file(URL(fileURLWithPath: "/a/b"), name: nil))
+        #expect(fetched(["state": "ok", "path": "b"]) == .unavailable("no-path"))
+        #expect(fetched(["state": "expired"]) == .expired)
+        for reason in ["http-401", "http-403", "http-429"] { #expect(fetched(["state": "unavailable", "reason": reason]) == .pushedBack(reason)) }
+        for reason in ["modules", "not-ready"] { #expect(fetched(["state": "unavailable", "reason": reason]) == .notWorking) }
+        #expect(fetched(["state": "unavailable", "reason": "offline"]) == .offline)
+        #expect(fetched(["state": "unavailable", "reason": "http-404"]) == .unavailable("http-404"))
+        #expect(fetched(nil) == .notWorking)
+        // A reason goes to the log: only what the adapter is known to say.
+        #expect(fetched(["state": "unavailable", "reason": "https://x/secret"]) == .unavailable("other"))
+    }
+}
+
 /// Files whose data a cloud app has removed from the Mac come back when they are read, or never.
 @Suite(.serialized) @MainActor struct StreamedMediaTests {
     @Test func aFileThatDoesNotComeIsGivenUpOnAndLeftOutForAWhile() async throws {
