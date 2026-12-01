@@ -36,6 +36,7 @@ struct AccountResetTests {
         engine.messages = ["c1": [message]]
         engine.hasMoreHistory = ["c1": true]
         engine.historyTicks = ["c1": 1]
+        engine.awayFromNewest = ["c1"]
         engine.typing = ["c1": "A friend"]
         engine.transfer = MessageTransferState(phase: .transferring, syncedConversations: 1)
         engine.canStartTransfer = true

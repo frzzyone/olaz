@@ -22,6 +22,7 @@
 //
 // Swift → JS : open(convId) close(convId) loadMore(convId) sendText(convId, text, quoteMsgId?, mentions?) → 'sent'|'unconfirmed'|'not-open'|'not-ready'|'error'
 //              markRead(convId) react(convId, msgId, emoji)
+//              jump(convId, rowId) → {state:'shown', id} | {state:'gone'|'failed'|'busy'|'not-open'}   newer(convId) → 'grew'|'none'|'busy'   newest(convId) → Bool
 //              resolveMedia(convId, msgId, 'photo'|'videoThumb'|'video') → Promise<{state:'ok', path, source, quality}
 //                | {state:'expired'} | {state:'unavailable', reason} | {state:'unsupported'}>
 //                ('video': the decrypted local copy the official inline player plays)
@@ -34,7 +35,7 @@
 //                its emoji PNG ('' when none), `emoji` = Unicode for the known six else the text)
 //
 // JS → Swift (`zstate`):
-//   {page:'main', chat:{convId, messages:[ChatMessageJSON], removed:[id], hasMore, reset}}
+//   {page:'main', chat:{convId, messages:[ChatMessageJSON], removed:[id], hasMore, away, reset}}   (away: newer messages exist that are not in the list, after a jump)
 //   {page:'main', typing:{convId, name}}
 //
 // reset=true: `messages` is the full list (oldest first); otherwise only added/changed messages
@@ -888,7 +889,7 @@
   };
 
   // ---- state publishing ----
-  const track = { id: null, lastMessages: null, lastList: null, sigs: new Map(), exhausted: false, lastHasMore: null, noGrowth: 0, nameRetries: 0, needsNames: false, reactionScan: null, serverIds: new Set(), fullAt: 0 };
+  const track = { id: null, lastMessages: null, lastList: null, sigs: new Map(), exhausted: false, lastHasMore: null, noGrowth: 0, nameRetries: 0, needsNames: false, reactionScan: null, serverIds: new Set(), fullAt: 0, lastAway: null };
   let dirty = false, timer = null, forceReset = false;
   // `dirty`: a flush is due (the memoised rows stay valid); `remap`: every message is mapped again (state outside the
   // messages changed: names, pins, the conversation's flags).
@@ -906,6 +907,18 @@
     const ml = conv.msgList || {};
     return ml.hasMoreLocal !== false || (ml.hasMoreCloud !== false && ml.hasMoreCloud !== 0 && ml.hasMoreCloud !== undefined);
   };
+  // Chats whose list is a window around a message that was jumped to (`jump`), until it reaches the newest again.
+  const jumped = new Set();
+  const atNewest = (id) => safe(() => S.loader.cacheMessageLoader.get(id).isLastMsgShown !== false, true);
+  // A send while away (a sticker, a file) leaves only what was sent in the list, with the request to load it again. The official
+  // chat view does that, but its updates can be skipped in this page.
+  let reloading = false;
+  const reloadAfterSend = (id, conv) => {
+    if (!conv.needReloadMessage || !jumped.has(id) || reloading) return;
+    reloading = true;
+    chat.newest(id).finally(() => { reloading = false; });
+  };
+  const awayOf = (id) => { if (jumped.has(id) && atNewest(id)) jumped.delete(id); return jumped.has(id); };
   const schedule = () => { if (!track.id || timer) return; timer = setTimeout(() => { timer = null; flush(); }, 150); };
   const flush = () => {
     const id = track.id;
@@ -913,6 +926,7 @@
     resolveServices();
     meId = myId();
     const conv = convOf(id);
+    if (replacing.has(id)) return;
     if (!conv) return; // keep forceReset until the conversation exists in the store
     const messages = conv.messages || [];
     // An empty list while the official load is still in flight is not the truth yet; don't clear the UI.
@@ -936,12 +950,14 @@
     const mapped = entries.map((e) => e.row);
     track.needsNames = mapped.some((j) => !j.isMine && (!j.senderName || !j.senderAvatar));
     const hasMore = hasMoreOf(conv);
+    reloadAfterSend(id, conv);
+    const away = awayOf(id);
     if (forceReset) {
       forceReset = false;
       track.sigs = new Map(entries.map((e) => [e.row.id, e.sig]));
-      track.lastHasMore = hasMore;
+      track.lastHasMore = hasMore; track.lastAway = away;
       track.lastRaw = messages.length;
-      post({ page: 'main', chat: { convId: id, messages: mapped, removed: [], hasMore, reset: true } });
+      post({ page: 'main', chat: { convId: id, messages: mapped, removed: [], hasMore, away, reset: true } });
       return;
     }
     const next = new Map();
@@ -955,9 +971,9 @@
     // Official messages that map to nothing (hidden cards) still count as growth: Swift must learn that an older page arrived.
     const grew = messages.length > (track.lastRaw || 0);
     track.lastRaw = messages.length;
-    if (!changed.length && !removed.length && hasMore === track.lastHasMore && !grew) return;
-    track.lastHasMore = hasMore;
-    post({ page: 'main', chat: { convId: id, messages: changed, removed, hasMore, reset: false, grew: grew && !changed.length && !removed.length } });
+    if (!changed.length && !removed.length && hasMore === track.lastHasMore && away === track.lastAway && !grew) return;
+    track.lastHasMore = hasMore; track.lastAway = away;
+    post({ page: 'main', chat: { convId: id, messages: changed, removed, hasMore, away, reset: false, grew: grew && !changed.length && !removed.length } });
   };
 
   let subscribed = false;
@@ -1048,7 +1064,8 @@
     try {
       let quoted = false;
       if (quoteMsgId) {
-        const target = findMessage(convId, quoteMsgId);
+        // Not loaded any more (a reply written while away from the newest): from the message store.
+        const target = findMessage(convId, quoteMsgId) || await storedMessage(convId, String(quoteMsgId));
         if (target) {
           // Again when an older send's quote landed meanwhile; the tick lets that send say so.
           do { step.stale = false; await cc._replyMessage(target, false); } while (!step.over && (await sleep(0), step.stale));
@@ -1263,8 +1280,10 @@
     const cache = findMessageCache();
     if (!cache) return null;
     try {
-      const m = await cache.getMessageAsync(msgId, convId);
-      if (!m || String(m.toUid) !== convId || String(m.msgId) !== msgId) return null;
+      let m = await cache.getMessageAsync(msgId, convId);
+      // Rows of my own messages carry the client's id.
+      if (!m) for (const me of ['0', meNow()]) if ((m = await cache.getMessageAsync('', convId, msgId, me))) break;
+      if (!m || String(m.toUid) !== convId || (String(m.msgId) !== msgId && String(m.cliMsgId) !== msgId)) return null;
       return typeof m.message === 'string' ? Object.assign({}, m, { message: parseJSON(m.message) || m.message }) : m;
     } catch (e) { diag('storedMessage ' + scrubErr(e)); return null; }
   };
@@ -1339,6 +1358,60 @@
     return flight;
   };
 
+  const officialLoading = (convId) => { const ml = (convOf(convId) || {}).msgList || {}; return !!(ml.isLoadingMessageTop || ml.isLoadingMessage); };
+  // Loads of one chat run one at a time: a page that lands after the list was replaced would put two ranges into one list, with
+  // nothing to show that something is missing between them. → `load(controller)`, or 'not-open' / 'busy' without calling it.
+  // ponytail: a load that never ends is given up after LOAD_LIMIT; were it to land after that, the gap would show.
+  const LOAD_LIMIT = 30000;
+  const loadingIn = new Map();   // convId → when its load began
+  const busyIn = (convId) => Date.now() - (loadingIn.get(convId) ?? -Infinity) < LOAD_LIMIT;
+  const locked = async (convId, load) => {
+    const began = Date.now();
+    loadingIn.set(convId, began);
+    try { return await load(); } finally { if (loadingIn.get(convId) === began) loadingIn.delete(convId); }
+  };
+  const loading = async (convId, wait, opening, load) => {
+    convId = String(convId);
+    if (!(await ready())) return 'not-open';
+    const box = () => {
+      if (track.id !== convId || !convOf(convId)) return null;
+      let cc = controller();
+      if ((!cc || cc.convId !== convId) && repairController(convId)) cc = controller();
+      return cc && cc.convId === convId ? cc : null;
+    };
+    // It may not be open yet (a jump from another chat).
+    if (opening) await waitFor(box, opening);
+    await waitFor(() => openingId !== convId, 8000);
+    if (!box()) return 'not-open';
+    if (!(await waitFor(() => track.id !== convId || (!busyIn(convId) && !officialLoading(convId)), wait))) { diag('load: busy'); return 'busy'; }
+    const cc = box();
+    return cc ? locked(convId, () => load(cc)) : 'not-open';
+  };
+  // While the list of a chat is being replaced nothing of it is posted: a window around an old message must not pass for the
+  // newest messages (they would be marked as read).
+  const replacing = new Map();   // convId → whose turn it is
+  const replace = async (convId, load) => {
+    const turn = {};
+    replacing.set(convId, turn);
+    const over = () => { if (replacing.get(convId) !== turn) return false; replacing.delete(convId); return true; };
+    // One that never ends must not keep the chat from showing what comes in.
+    setTimeout(() => { if (over()) { diag('replace: given up'); jumped.add(convId); if (track.id === convId) restart(); } }, LOAD_LIMIT);
+    try { return await load(); } finally { over(); if (track.id === convId) schedule(); }
+  };
+  // The list was replaced: Swift gets all of it, and what was known about its ends no longer holds.
+  const restart = () => { track.exhausted = false; track.noGrowth = 0; forceReset = true; flush(); };
+  // The official jump opens the chat it is for. One that was left meanwhile (another was chosen, or it was locked) must not be
+  // open in the official client again: its messages would be marked as seen.
+  const leaveAgain = async (convId) => {
+    for (let i = 0; i < 10 && track.id !== convId; i++) {
+      await sleep(100);
+      if (safe(() => S.opener.sidebar.getSelectedId(), null) !== convId || openingId === convId) continue;
+      diag('jump: left meanwhile');
+      deactivate(convId);
+      try { if (track.id) await S.opener.openConversation(track.id); else await S.opener.closeConversation(convId); } catch (e) { diag('jump ' + scrubErr(e)); }
+    }
+  };
+
   const chat = {
     async open(convId) {
       convId = String(convId);
@@ -1362,7 +1435,11 @@
         if (!settled && !stale()) repairController(convId, true);
         else if (settled) noteBoxFields(controller());
         if (stale()) return;
-        await S.loader.getLastMessagesForConversation(convId, {});
+        // A page that is still on its way belongs to the list that is about to be replaced.
+        if (busyIn(convId)) await waitFor(() => stale() || !busyIn(convId), 8000);
+        if (stale()) return;
+        const last = () => locked(convId, () => S.loader.getLastMessagesForConversation(convId, jumped.has(convId) ? { forceGetLast: true } : {}));
+        await (jumped.has(convId) ? replace(convId, last) : last());
         if (stale()) { deactivate(convId); return; }
         // The chat view marks its loader active so the official in-memory message cache follows the conversation.
         safe(() => S.loader.cacheMessageLoader.get(convId).active(), null);
@@ -1378,34 +1455,91 @@
     },
     async loadMore(convId) {
       convId = String(convId);
-      if (!(await ready())) return;
-      const conv = convOf(convId);
-      let cc = controller();
-      if (conv && track.id === convId && (!cc || cc.convId !== convId) && repairController(convId)) cc = controller();
-      if (!conv || !cc || cc.convId !== convId || track.id !== convId) { diag('loadMore: conversation not open'); return; }
-      const loading = () => { const ml = (convOf(convId) || {}).msgList || {}; return !!(ml.isLoadingMessageTop || ml.isLoadingMessage); };
-      await waitFor(() => !loading(), 5000);   // below the list's own limit of 6 s
-      if (loading() || track.id !== convId) return;
-      const count = () => ((convOf(convId) || {}).messages || []).length;
-      const before = count();
-      let loaded = null;
-      try {
-        const res = await cc._loadMoreMessages();
-        if (Array.isArray(res)) loaded = res.length;
-        if (track.id === convId && loaded) flush();   // the reader waits for it: no 150 ms of gathering changes
-      } catch (e) { diag('loadMore ' + scrubErr(e)); }
-      await waitFor(() => !loading(), 15000);
-      await sleep(100);
-      if (track.id !== convId) return;
-      const grew = count() > before || (loaded || 0) > 0;
-      if (grew) track.noGrowth = 0;
-      else {
-        // Only give up when the official flags agree, or after repeated empty pages.
-        const ml = (convOf(convId) || {}).msgList || {};
-        const officialDone = ml.hasMoreLocal === false && (ml.hasMoreCloud === false || ml.hasMoreCloud === 0 || ml.hasMoreCloud === undefined);
-        if (officialDone || ++track.noGrowth >= 2) track.exhausted = true;
-      }
-      dirty = true; schedule();
+      const answer = await loading(convId, 5000, 0, async (cc) => {   // below the list's own limit of 6 s
+        const count = () => ((convOf(convId) || {}).messages || []).length;
+        const before = count();
+        let loaded = null;
+        try {
+          const res = await cc._loadMoreMessages();
+          if (Array.isArray(res)) loaded = res.length;
+          if (track.id === convId && loaded) flush();   // the reader waits for it: no 150 ms of gathering changes
+        } catch (e) { diag('loadMore ' + scrubErr(e)); }
+        await waitFor(() => !officialLoading(convId), 15000);
+        await sleep(100);
+        if (track.id !== convId) return;
+        const grew = count() > before || (loaded || 0) > 0;
+        if (grew) track.noGrowth = 0;
+        else {
+          // Only give up when the official flags agree, or after repeated empty pages.
+          const ml = (convOf(convId) || {}).msgList || {};
+          const officialDone = ml.hasMoreLocal === false && (ml.hasMoreCloud === false || ml.hasMoreCloud === 0 || ml.hasMoreCloud === undefined);
+          if (officialDone || ++track.noGrowth >= 2) track.exhausted = true;
+        }
+        dirty = true; schedule();
+      });
+      if (answer === 'not-open') diag('loadMore: conversation not open');
+    },
+    // "Show in chat": → {state:'shown', id: the row} | 'gone' | 'failed' | 'busy' | 'not-open'. The message is looked up in the
+    // message store first: the official jump would ask the server for one it does not know. A loaded one needs no jump.
+    async jump(convId, id) {
+      convId = String(convId); id = String(id);
+      const done = (state, extra) => { diag('jump ' + state); return Object.assign({ state }, extra || {}); };
+      const row = () => {
+        // The first photo of an album can carry the album's id (`rowsOf`).
+        for (const x of [id, id + '#0']) if (track.sigs.has(x)) return x;
+        const m = findMessage(convId, id), j = m && safe(() => mapOne(m, convId), null);
+        return j && track.sigs.has(j.id) ? j.id : null;
+      };
+      const answer = await loading(convId, 8000, 4000, async () => {
+        if (dirty || forceReset) flush();
+        if (row()) return done('shown', { id: row() });
+        const m = await storedMessage(convId, id.split('#')[0]);
+        if (!m) return done('gone');
+        if (track.id !== convId) return done('not-open');
+        const failed = await replace(convId, async () => {
+          let failed = false;
+          try {
+            await S.loader.jumpToMessage({ msgId: String(m.msgId), cliMsgId: String(m.cliMsgId || ''), fromUid: String(m.fromUid ?? ''), toUid: convId }, convId, {});
+          } catch (e) { diag('jump ' + scrubErr(e)); failed = true; }
+          if (!failed) await waitFor(() => track.id !== convId || findMessage(convId, id), 2000);
+          jumped.add(convId);   // whatever came of it: `awayOf` takes it back when the list still reaches the newest
+          if (track.id !== convId) await leaveAgain(convId);
+          return failed;
+        });
+        if (track.id !== convId) return done('not-open');
+        restart();
+        return failed ? done('failed') : row() ? done('shown', { id: row() }) : done('gone');
+      });
+      return typeof answer === 'string' ? done(answer) : answer;
+    },
+    // The next newer page of a chat that was jumped in → 'grew' | 'none' | 'busy'.
+    async newer(convId) {
+      convId = String(convId);
+      const answer = await loading(convId, 5000, 0, async (cc) => {
+        if (!awayOf(convId)) return 'none';
+        const list = () => (convOf(convId) || {}).messages || [];
+        const before = list().length;
+        try { await cc._loadMoreMessageBottom(convId); } catch (e) { diag('newer ' + scrubErr(e)); }
+        await waitFor(() => !officialLoading(convId), 15000);
+        if (track.id !== convId) return 'none';
+        flush();
+        return list().length > before ? 'grew' : 'none';
+      });
+      return answer === 'not-open' ? 'none' : answer;
+    },
+    // Back to the newest messages → whether it is there.
+    async newest(convId) {
+      convId = String(convId);
+      const answer = await loading(convId, 8000, 0, async () => {
+        await replace(convId, async () => {
+          try { await S.loader.getLastMessagesForConversation(convId, { forceGetLast: true }); } catch (e) { diag('newest ' + scrubErr(e)); }
+          await waitFor(() => track.id !== convId || atNewest(convId), 2000);
+        });
+        if (track.id !== convId) return false;
+        restart();
+        return !awayOf(convId);
+      });
+      return answer === true;
     },
     // Sends share the controller's quote banner: run them one at a time.
     sendText(convId, text, quoteMsgId, mentions) { return serial((step) => doSendText(convId, text, quoteMsgId, mentions, step)); },

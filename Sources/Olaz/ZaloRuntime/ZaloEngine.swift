@@ -114,6 +114,8 @@ final class ZaloEngine {
     internal(set) var hasMoreHistory: [String: Bool] = [:]
     /// Bumped when an older page arrived whose messages are all hidden cards (nothing else in `messages` changes), so the list can ask for the next page.
     internal(set) var historyTicks: [String: Int] = [:]
+    /// Chats that show a part of the past after "Show in chat": newer messages exist that are not in `messages`.
+    internal(set) var awayFromNewest: Set<String> = []
     /// Who is typing per conversation (display name), cleared after a few seconds.
     internal(set) var typing: [String: String] = [:]
     /// Phone → PC message transfer, nil when none is in progress / offered.
@@ -344,6 +346,7 @@ final class ZaloEngine {
         messages = [:]
         hasMoreHistory = [:]
         historyTicks = [:]
+        awayFromNewest = []
         typing = [:]
         failedDrafts = FailedDraftStore()   // unsent text of the previous account must not show up in the next one
         transfer = nil

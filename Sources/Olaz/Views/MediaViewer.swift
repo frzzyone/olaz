@@ -332,6 +332,7 @@ private struct MediaViewerContent: View {
     let state: MediaViewerState
     let item: MediaViewerItem
     @Environment(ZaloEngine.self) private var engine
+    @Environment(ShellModel.self) private var shell
 
     /// The player's bars and the top bar fade together; photos keep the top bar.
     private var barsVisible: Bool { state.playback?.barsVisible ?? true }
@@ -383,6 +384,15 @@ private struct MediaViewerContent: View {
             info
                 .onHover { state.playback?.setPointerOver("top", $0) }
             Spacer(minLength: 12)
+            Button {
+                MediaViewer.shared.close()
+                shell.show(message: item.messageId, in: item.conversationId)
+            } label: {
+                Label(ShowInChat.title, systemImage: "bubble.left.and.text.bubble.right")
+            }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.glass)
+            .help(ShowInChat.title)
             if item.isPhoto { ZoomControls(zoom: state.zoom) }
         }
         .padding(.leading, state.titlebar.leading)

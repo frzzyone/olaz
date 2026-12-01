@@ -202,7 +202,7 @@ final class NativeNotifier: NSObject, UNUserNotificationCenterDelegate {
         }
         if NotificationPolicy.shouldSuppress(
             appIsActive: NSApp.isActive, mainWindowVisible: mainWindow()?.isVisible == true && mainWindow()?.isMiniaturized == false,
-            openConversation: engine?.openConversationId, tag: request.tag, userIdleSeconds: Self.userIdleSeconds()) {
+            openConversation: engine?.conversationOnScreen, tag: request.tag, userIdleSeconds: Self.userIdleSeconds()) {
             notifierLog.info("notification suppressed: conversation is open and the app is in use")
             return
         }

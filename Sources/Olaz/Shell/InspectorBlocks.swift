@@ -87,6 +87,21 @@ struct InspectorEmptyLine: View {
     }
 }
 
+/// "Show in chat" of a shared item: in its context menu, and as an action for VoiceOver.
+struct ShowInChat: ViewModifier {
+    static let title = "Xem trong đoạn chat"
+    let message: ChatMessage
+    @Environment(ShellModel.self) private var shell
+
+    func body(content: Content) -> some View {
+        content
+            .contextMenu { Button(Self.title, systemImage: "bubble.left.and.text.bubble.right", action: show) }
+            .accessibilityAction(named: Self.title, show)
+    }
+
+    private func show() { shell.show(message: message.id, in: message.conversationId) }
+}
+
 /// A photo or video as a square grid tile; tapping it opens the media viewer.
 struct SharedMediaTile: View {
     let message: ChatMessage
