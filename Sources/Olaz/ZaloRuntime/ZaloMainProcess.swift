@@ -444,11 +444,11 @@ final class ZaloMainProcess {
         }
         bridge.handle("zproto-encrypt-with-keychain") { args in
             let items = (args.count > 1 ? args[1] as? [Any] : nil)?.compactMap { $0 as? Data } ?? []
-            return try KeychainCipher(platform: platform).encrypt(identifier: args.string(0) ?? "", items: items)
+            return try await KeychainCipher().encrypt(identifier: args.string(0) ?? "", items: items)
         }
         bridge.handle("zproto-decrypt-with-keychain") { args in
             let items = (args.count > 1 ? args[1] as? [Any] : nil)?.compactMap { $0 as? Data } ?? []
-            return try KeychainCipher(platform: platform).decrypt(identifier: args.string(0) ?? "", items: items)
+            return try await KeychainCipher().decrypt(identifier: args.string(0) ?? "", items: items)
         }
 
         // Native helpers without a native module here: report "not supported" the
@@ -609,13 +609,25 @@ struct SafeStorage {
 /// Seals the trusted-device protocol's secrets. Per identifier a 32-byte root key
 /// is kept in the macOS Keychain; each item is `[0x49][iv16][salt16][ct][hmac32]`
 /// with HKDF-SHA256(root, salt, "ZprotocolSecureKDF") → enc/mac keys, like main.
-@MainActor
-struct KeychainCipher {
-    let platform: ZaloPlatform
+///
+/// A read waits for as long as macOS asks the user about it, so nothing here runs on the main thread. One request at a time:
+/// two that find no key would each make one, and what the first sealed would be lost.
+struct KeychainCipher: Sendable {
+    var read: @Sendable (String) -> Keychain.Lookup = { Keychain.read(account: $0) }
+    var write: @Sendable (String, Data) throws -> Void = { try Keychain.write(account: $0, data: $1) }
     private static let info = Data("ZprotocolSecureKDF".utf8)
     private static let typeRaw: UInt8 = 0x49
 
-    func encrypt(identifier: String, items: [Data]) throws -> [Data] {
+    private static let queue = DispatchQueue(label: "app.olaz.keychain", qos: .userInitiated)
+
+    func encrypt(identifier: String, items: [Data]) async throws -> [Data] { try await Self.run { try seal(identifier, items) } }
+    func decrypt(identifier: String, items: [Data]) async throws -> [Data] { try await Self.run { try open(identifier, items) } }
+
+    private static func run(_ work: @escaping @Sendable () throws -> [Data]) async throws -> [Data] {
+        try await withCheckedThrowingContinuation { done in queue.async { done.resume(with: Result(catching: work)) } }
+    }
+
+    private func seal(_ identifier: String, _ items: [Data]) throws -> [Data] {
         let root = try rootKey(identifier, create: true)
         return try items.map { plain in
             let salt = Self.random(16), iv = Self.random(16)
@@ -626,7 +638,7 @@ struct KeychainCipher {
         }
     }
 
-    func decrypt(identifier: String, items: [Data]) throws -> [Data] {
+    private func open(_ identifier: String, _ items: [Data]) throws -> [Data] {
         let root = try rootKey(identifier, create: false)
         return try items.map { sealed in
             guard sealed.count >= 65 else { throw ZaloBridge.BridgeError(message: "Invalid encrypted data length") }
@@ -655,7 +667,7 @@ struct KeychainCipher {
 
     private func rootKey(_ identifier: String, create: Bool) throws -> Data {
         let account = "zprotocol.\(identifier.lowercased())"
-        switch Keychain.read(account: account) {
+        switch read(account) {
         case .found(let existing): return existing
         // A key that exists but cannot be read now (locked keychain, denied access) must never be shadowed by a fresh one:
         // everything sealed with the old key would be lost for good.
@@ -664,7 +676,7 @@ struct KeychainCipher {
         }
         guard create else { throw ZaloBridge.BridgeError(message: "No secret for \(identifier)") }
         let key = Self.random(32)
-        try Keychain.write(account: account, data: key)
+        try write(account, key)
         return key
     }
 }
@@ -675,7 +687,7 @@ enum Keychain {
     /// reports as not found is taken from there once and copied over (the legacy item is left for the old app).
     static let legacyService = "dev.swiftzalo.secure"
 
-    enum Lookup {
+    enum Lookup: Sendable {
         case found(Data)
         /// Neither service holds the item: the only answer that allows minting a new secret.
         case notFound

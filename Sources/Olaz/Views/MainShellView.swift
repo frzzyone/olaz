@@ -51,8 +51,8 @@ struct MainShellView: View {
         }
         // Hidden-chat state arrived / changed (also from another device): a locked conversation must not stay open in the official chat box.
         .onChange(of: engine.conversationActions.hiddenKnown) { _, _ in openSelection(shell.selection) }
-        .onChange(of: engine.conversationActions.hiddenIds) { _, _ in closeIfLocked() }
-        .onChange(of: engine.conversationUI.unlockedId) { _, _ in closeIfLocked() }
+        .onChange(of: engine.conversationActions.hiddenIds) { _, _ in followLock() }
+        .onChange(of: engine.conversationUI.unlockedId) { _, _ in followLock() }
         // The mailbox lists a snapshot, but what really lets a hidden chat open is the PIN search result: once that no longer holds
         // every listed chat (any other 4-character search replaces it), the mailbox is locked again.
         .onChange(of: engine.conversationUI.pinSearchIds) { _, ids in
@@ -74,12 +74,12 @@ struct MainShellView: View {
             engine.conversationUI.relock()
             shell.unlockedHiddenIds = nil
             if let selected = shell.selection, engine.conversationActions.isHidden(selected) {
-                closeIfLocked()
+                followLock()
                 shell.selection = nil
             }
         }
         // A conversation that stayed open during a call is closed once the call is over.
-        .onChange(of: engine.isInCall) { _, inCall in if !inCall { closeIfLocked() } }
+        .onChange(of: engine.isInCall) { _, inCall in if !inCall { followLock() } }
         // Other views (contacts, notifications…) ask to show a conversation.
         .onChange(of: engine.navigationRequest) { _, id in consumeNavigationRequest(id) }
         // Side-bar actions of message cards (`action.open.tab.chat` / `.tab.contact` / `.grouplist`).
@@ -93,6 +93,7 @@ struct MainShellView: View {
         }
         .task {
             consumeNavigationRequest(engine.navigationRequest)
+            followLock()
             applyOfficialFilter(shell.destination)
         }
         // The switcher goes below `disabled` so it is inert during a transfer too.
@@ -120,9 +121,12 @@ struct MainShellView: View {
         }
     }
 
-    private func closeIfLocked() {
-        // Never under a running call (closing the chat box would disturb it); retried when the call ends.
-        if let selected = shell.selection, engine.conversationActions.hiddenKnown, engine.isConversationLocked(selected), !engine.isInCall { engine.closeConversation() }
+    private func followLock() {
+        switch engine.lockStep(for: shell.selection) {
+        case .close: engine.closeConversation()
+        case .open: openSelection(shell.selection)
+        case .none: break
+        }
     }
 
     private func consumeNavigationRequest(_ id: String?) {

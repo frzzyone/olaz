@@ -135,6 +135,7 @@ extension ZaloEngine {
             next.helperProblem = reason
             next.nativeRunning = false
             next.nativePID = nil
+            next.nativeState = nil
             next.helperInstalled = CallBridge.isHelperInstalled()
         case .helperStarted(let pid):
             next.helperProblem = nil
