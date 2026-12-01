@@ -66,3 +66,7 @@ A jump that never ends is given up after 30 s as well (found after the first ins
 
 Left: a load given up after 30 s that lands all the same would leave a gap; a chat that locks during a jump is open in the official client until the jump is over (checked every 100 ms).
 
+## Used live (2026-12-01)
+
+The user, in the release build: four jumps in two groups, all "shown", with pages loading in both directions (45 to 200 ms); the user: "seems work fine". Not seen in the log: a direct chat, the return to the newest, a sticker sent while away, a message that is gone, a load refused as busy. One switch to another chat straight from a jumped one needed the controller repair (1.5 s, then as usual); three other switches did not. Too few to tell whether the jump has to do with it.
+
