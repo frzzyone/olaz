@@ -480,6 +480,8 @@ final class MediaKeeper {
         await work { session == self.session && !self.cancelled && !Task.isCancelled }
         running = false
         guard session == self.session else { return }
+        // A move that was refused says why on screen only as long as Settings shows it.
+        log("copied \(copying?.done ?? 0) of \(copying?.total ?? 0), \(copying?.failed ?? 0) failed\(copyProblem.map { ", stopped: \($0)" } ?? "")")
         lastCopy = copying
         copying = nil
         if let store { counts = store.counts() }
