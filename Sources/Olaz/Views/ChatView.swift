@@ -501,8 +501,11 @@ struct MessageList: View {
                 let top = m.top < 120
                 let band = ChatHistory.wantsOlder(top: m.top, visible: m.visible, fromBottom: m.fromBottom)
                 // A mouse wheel has no scroll phases, so the reader's scrolling is told by the position as well.
-                if unattended > 0 || newerEnded, abs(m.content - frames.content) < 1, abs(m.top - frames.top) > 1,
-                   Date.now.timeIntervalSince(frames.shownAt) > 0.3 { unattended = 0; newerEnded = false }
+                if unattended > 0 || newerEnded, abs(m.top - frames.top) > 1, Date.now.timeIntervalSince(frames.shownAt) > 0.3 {
+                    // Rows that were only guessed at are measured as they come on screen, so the height changes under a slow reader.
+                    newerEnded = false
+                    if abs(m.content - frames.content) < 1 { unattended = 0 }
+                }
                 frames.moved(top: m.top, content: m.content, visible: m.visible - m.insets, fromBottom: m.fromBottom)
                 if band != inBand { inBand = band }
                 let newer = ChatHistory.wantsNewer(fromBottom: m.fromBottom, visible: m.visible)
@@ -616,12 +619,12 @@ struct MessageList: View {
     private func settle(on target: String, _ anchor: UnitPoint, _ proxy: ScrollViewProxy) {
         Task {
             // On a busy Mac the new list takes a while to be laid out. A reader who scrolls meanwhile is left alone.
-            var close = 0, tries = 0
-            while close < 3, tries < 25, !moving {
+            var close = 0
+            let end = Date.now.addingTimeInterval(1.5)
+            while close < 3, Date.now < end, !moving {
                 frames.shownAt = .now
                 proxy.scrollTo(target, anchor: anchor)
                 try? await Task.sleep(for: .milliseconds(60))
-                tries += 1
                 if frames.ids.contains(target) { close += 1 }
             }
         }
