@@ -27,7 +27,7 @@
   const spec = window.__zaloBridgeSpec || {};
   if (!spec.values || spec.values['$znode.sqliteHostEnabled'] !== true) return;
   const diag = (s) => { try { window.webkit.messageHandlers.zlog.postMessage('[sqlite-host] ' + s); } catch {} };
-  const scrub = (e) => String((e && (e.name + ': ' + e.message)) || e).replace(/\d{6,}/g, '<id>').slice(0, 200);
+  const errorName = (e) => { const m = /SQLITE_[A-Z_]+(:\d+)?/.exec(String((e && e.message) || e)); return m ? m[0] : 'error'; };
 
   const HOST = 'utility-process-sqlite';
   const MSG_ID = 'zmsg-port-msg-id';
@@ -61,6 +61,22 @@
     diag('channel ' + channelID + ' opened for ' + current);
     return Promise.resolve();
   };
+  // A script that ended (the sync stops and restarts its database workers under the same name): the official broker
+  // forgets its channels and tells every script, so that the next one of that name gets a port of its own.
+  local['$zscript.notifyScriptTerminated'] = (name) => {
+    let closed = 0;
+    for (const [key, channel] of channels) {
+      if (channel.requester !== String(name)) continue;
+      channels.delete(key);
+      for (const [id, pending] of invokes) if (pending.channel === channel) { invokes.delete(id); pending.reject(new Error('script terminated')); }
+      closed++;
+    }
+    // Only to who listens now: delivered late, it would reach the next script of that name.
+    const bridge = window.__zaloBridge;
+    if (closed && bridge.ipcHasListener('channel-terminated')) bridge.ipcEmit('channel-terminated', [name]);
+    diag('script ended, channels closed: ' + closed);
+    return Promise.resolve();
+  };
   local['$zMsgChannel.notifyPortDelivered'] = (current, target, channelID, sessionID) => {
     const channel = channels.get(current + '|' + channelID);
     if (!channel || target !== HOST || channel.sessionID !== sessionID || channel.established) return Promise.resolve();
@@ -71,14 +87,14 @@
 
   // ---- port protocol ----
   let invokeSeq = 0;
-  const invokes = new Map(); // host → renderer requests in flight: id → {resolve, reject}
+  const invokes = new Map(); // host → renderer requests in flight: id → {resolve, reject, channel}
   const respond = (channel, id, meta, error, result) => {
     const message = { [MSG_ID]: id, type: RESPONSE, error, result, meta: Object.assign({}, meta || {}, { handledDttm: Date.now() }) };
-    try { channel.port.postMessage(message); } catch (e) { diag('respond failed: ' + scrub(e)); }
+    try { channel.port.postMessage(message); } catch (e) { diag('respond failed: ' + errorName(e)); }
   };
   const invokeRenderer = (channel, data) => new Promise((resolve, reject) => {
     const id = 'sqlite-host-' + (++invokeSeq);
-    invokes.set(id, { resolve, reject });
+    invokes.set(id, { resolve, reject, channel });
     channel.port.postMessage({ [MSG_ID]: id, type: REQUEST, data, meta: { createdDttm: Date.now() } });
   });
   const listen = (channel) => {
@@ -133,13 +149,13 @@
     db.ready = db.opened.then(async (info) => {
       if (!info || !info.migrate) return;
       // The official host asks the requesting script to upgrade the schema and waits for it.
-      try {
-        await withTimeout(invokeRenderer(channel, { typeID: 'NEED-SCHEMA-MIGRATION', data: { fullname, currentVersion: Number(info.userVersion) || 0 } }), MIGRATION_TIMEOUT_MS, 'schema migration of ' + fullname);
-      } finally {
-        await native('migrated', [fullname]).catch(() => {});
-      }
+      // The timeout only ends this page's wait. The migration itself is over when the renderer says so (or the page ends):
+      // releasing it earlier would start a second one beside it.
+      const migration = invokeRenderer(channel, { typeID: 'NEED-SCHEMA-MIGRATION', data: { fullname, currentVersion: Number(info.userVersion) || 0 } })
+        .finally(() => native('migrated', [fullname]).catch(() => {}));
+      await withTimeout(migration, MIGRATION_TIMEOUT_MS, 'schema migration');
     });
-    db.ready.catch((e) => { diag('open ' + fullname + ' failed: ' + scrub(e)); if (dbs.get(fullname) === db) dbs.delete(fullname); });
+    db.ready.catch((e) => { diag('open failed: ' + errorName(e)); if (dbs.get(fullname) === db) dbs.delete(fullname); });
     dbs.set(fullname, db);
     return db;
   };
@@ -147,10 +163,24 @@
     const { connection, libMethod, statement: stmt } = data;
     const { fullname, version, sessional } = connection || {};
     if (!fullname || typeof fullname !== 'string') throw new Error('SQL_STATEMENT without a database');
-    const db = ensure(channel, fullname, version, sessional);
-    // Migration statements run while the handshake is open; everything else waits for it.
-    await (stmt && stmt.migrate ? db.opened : db.ready);
-    const result = await native('exec', [fullname, libMethod, stmt || {}]);
+    const exec = async () => {
+      const db = ensure(channel, fullname, version, sessional);
+      // Migration statements run while the handshake is open; everything else waits for it.
+      if (!(stmt && stmt.migrate)) await db.ready;
+      const opened = await db.opened;
+      try {
+        return await native('exec', [fullname, libMethod, stmt || {}, opened.generation]);
+      } catch (e) {
+        if (/OLAZ_REOPEN/.test(String((e && e.message) || e)) && dbs.get(fullname) === db) dbs.delete(fullname);
+        throw e;
+      }
+    };
+    let result;
+    try { result = await exec(); } catch (e) {
+      // Another page deleted the database: open it again, with its schema. A migration belongs to the open it started in.
+      if ((stmt && stmt.migrate) || !/OLAZ_REOPEN/.test(String((e && e.message) || e))) throw e;
+      result = await exec();
+    }
     return { result: libMethod === 'get' && (result === null || result === undefined) ? undefined : result };
   };
   const utility = async (data) => {

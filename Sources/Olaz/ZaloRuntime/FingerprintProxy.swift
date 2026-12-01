@@ -1,4 +1,5 @@
-import Foundation
+import AppKit
+import Network
 import os
 
 private let fpLog = Logger(subsystem: "app.olaz", category: "fingerprint")
@@ -15,7 +16,11 @@ private let fpLog = Logger(subsystem: "app.olaz", category: "fingerprint")
 /// fingerprint would be exactly what this class exists to avoid.
 @MainActor
 final class FingerprintProxy {
-    static let shared = FingerprintProxy()
+    static let shared: FingerprintProxy = {
+        let proxy = FingerprintProxy()
+        proxy.observeNetwork()
+        return proxy
+    }()
 
     struct Request {
         var method = "GET"
@@ -70,10 +75,18 @@ final class FingerprintProxy {
     private var state: State = .idle
     private var process: Process?
     private var restartAttempts = 0
+    private var lastCrash = Date.distantPast
     /// Events for open websockets, by session id ("w<NetworkProxy id>").
     private var webSocketHandlers: [String: ((WSEvent) -> Void)] = [:]
 
-    private init() {}
+    private let helperOverride: URL?
+    private let socketDirectoryOverride: URL?
+
+    /// The app uses `shared`; tests run their own with a stand-in helper.
+    init(helper: URL? = nil, socketDirectory: URL? = nil) {
+        helperOverride = helper
+        socketDirectoryOverride = socketDirectory
+    }
 
     // MARK: Lifecycle
 
@@ -108,9 +121,13 @@ final class FingerprintProxy {
             state = .starting(task)
             let connection = await task.value
             if case .starting = state {
-                state = connection != nil
-                    ? .ready(connection!)
-                    : .failed("start failed", retryAt: Date().addingTimeInterval(retryDelay()))
+                if let connection, !connection.isClosed { // it may have died since; that report was ignored
+                    state = .ready(connection)
+                    watch(connection)
+                } else {
+                    restartAttempts += 1
+                    state = .failed("start failed", retryAt: Date().addingTimeInterval(retryDelay()))
+                }
             }
             return connection
         }
@@ -121,12 +138,12 @@ final class FingerprintProxy {
     }
 
     private func start() async -> Connection? {
-        guard let helper = helperURL else {
+        guard let helper = helperOverride ?? helperURL else {
             fpLog.notice("fingerprint helper not bundled — requests use URLSession")
             return nil
         }
-        let socketDirectory = URL(fileURLWithPath: ZaloPlatform.defaultUserData.path) // …/Olaz/ZaloData
-            .deletingLastPathComponent()                                          // …/Olaz
+        let socketDirectory = socketDirectoryOverride
+            ?? ZaloPlatform.defaultUserData.deletingLastPathComponent() // …/Olaz/ZaloData → …/Olaz
         try? FileManager.default.createDirectory(at: socketDirectory, withIntermediateDirectories: true)
         sweepStaleSockets(in: socketDirectory)
         let socketPath = socketDirectory
@@ -143,8 +160,13 @@ final class FingerprintProxy {
         process.standardError = stderrPipe
         let stderrTail = OSAllocatedUnfairLock(initialState: [String]())
         stderrPipe.fileHandleForReading.readabilityHandler = { handle in
-            let text = String(data: handle.availableData, encoding: .utf8) ?? ""
-            guard !text.isEmpty else { return }
+            let data = handle.availableData
+            guard !data.isEmpty else { // the helper ended
+                handle.readabilityHandler = nil
+                try? handle.close()
+                return
+            }
+            let text = String(data: data, encoding: .utf8) ?? ""
             stderrTail.withLock { tail in
                 tail.append(contentsOf: text.split(separator: "\n").map(String.init).suffix(3))
                 if tail.count > 6 { tail.removeFirst(tail.count - 6) }
@@ -158,7 +180,7 @@ final class FingerprintProxy {
         }
         self.process = process
 
-        for _ in 0..<50 where !FileManager.default.fileExists(atPath: socketPath) {
+        for _ in 0..<50 where process.isRunning && !FileManager.default.fileExists(atPath: socketPath) {
             try? await Task.sleep(for: .milliseconds(100))
         }
         guard FileManager.default.fileExists(atPath: socketPath), process.isRunning else {
@@ -171,11 +193,11 @@ final class FingerprintProxy {
             process.terminate()
             return nil
         }
-        connection.onFrame = { [weak self] frame in
+        connection.onFrame = { [weak self, weak connection] frame in
             guard let self else { return }
             switch frame {
             case .closed:
-                self.helperDied(stderrTail: stderrTail.withLock { $0 })
+                self.connectionEnded(connection, process, stderrTail: stderrTail.withLock { $0 })
             case .wsEvent(let session, let event):
                 self.handleWebSocketEvent(session, event)
             }
@@ -195,17 +217,150 @@ final class FingerprintProxy {
         return connection
     }
 
-    private func helperDied(stderrTail: [String]) {
-        let status = process?.terminationStatus.description ?? "?"
+    private func connectionEnded(_ ended: Connection?, _ process: Process, stderrTail: [String]) {
+        // Without its connection a helper is of no use. One that stopped answering does not exit by itself.
+        if process.isRunning { process.terminate() }
+        // Already replaced (`restart`), stopped, or still starting (`start` reports that).
+        guard case .ready(let current) = state, current === ended else { return }
+        let status = process.isRunning ? "running" : "\(process.terminationStatus)" // raises while running
         fpLog.error("fingerprint helper exited (status \(status, privacy: .public)) \(stderrTail.joined(separator: " | "), privacy: .public)")
-        if case .ready(let connection) = state {
+        // The next request starts it again: until then requests would go out on the other stack. One that keeps dying is
+        // given time.
+        if Date().timeIntervalSince(lastCrash) > 30 {
+            state = .idle
+        } else {
             state = .failed("helper exited", retryAt: Date().addingTimeInterval(retryDelay()))
-            connection.failAllPending(Error.connectionLost("helper exited"))
-            for (_, handler) in webSocketHandlers { handler(.error("helper exited")) }
-            webSocketHandlers.removeAll()
             restartAttempts += 1
         }
+        lastCrash = Date()
+        self.process = nil
+        failSockets("helper exited")
+    }
+
+    private func failSockets(_ reason: String) {
+        let handlers = webSocketHandlers.values
+        webSocketHandlers.removeAll()
+        for handler in handlers { handler(.error(reason)) }
+    }
+
+    // MARK: Wake and path change
+
+    /// Which network reports mean that the connections made before are suspect.
+    struct PathTrigger {
+        private var last: String??
+
+        /// `path` describes a usable path, nil means there is none. The first report is where we are. Coming back
+        /// counts even when the path looks the same: the other end may have dropped us meanwhile.
+        mutating func report(_ path: String?) -> Bool {
+            defer { last = .some(path) }
+            guard let last else { return false }
+            return path != nil && path != last
+        }
+    }
+
+    nonisolated static func routeIdentity(interfaces: [String], gateways: [String], addresses: [String: [String]]) -> String {
+        let primary = interfaces.first ?? ""
+        return ([primary] + gateways + (addresses[primary] ?? []).sorted()).joined(separator: " ")
+    }
+
+    /// IPv4 only: IPv6 privacy addresses rotate while connections made from the old one go on.
+    nonisolated static func localAddresses() -> [String: [String]] {
+        var list: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&list) == 0 else { return [:] }
+        defer { freeifaddrs(list) }
+        var found: [String: [String]] = [:]
+        for entry in sequence(first: list, next: { $0?.pointee.ifa_next }).compactMap({ $0?.pointee }) {
+            guard let address = entry.ifa_addr, address.pointee.sa_family == sa_family_t(AF_INET) else { continue }
+            var text = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            guard getnameinfo(address, socklen_t(address.pointee.sa_len), &text, socklen_t(text.count), nil, 0, NI_NUMERICHOST) == 0 else { continue }
+            found[String(cString: entry.ifa_name), default: []].append(String(decoding: text.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self))
+        }
+        return found
+    }
+
+    private var pathTrigger = PathTrigger()
+    private var pathMonitor: NWPathMonitor?
+    private var wakeObserver: NSObjectProtocol?
+    private var cooldown: Task<Void, Never>?
+    private var changedDuringCooldown = false
+    var restartInterval: Duration = .seconds(2)
+    var probeInterval: Duration = .seconds(15)
+    var probeTimeout = 10.0
+
+    func observeNetwork() {
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.networkChanged() }
+        }
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            let usable = path.status == .satisfied
+                ? Self.routeIdentity(interfaces: path.availableInterfaces.map(\.name), gateways: path.gateways.map { "\($0)" },
+                                     addresses: Self.localAddresses()) : nil
+            MainActor.assumeIsolated {
+                guard let self, self.pathTrigger.report(usable) else { return }
+                self.networkChanged()
+            }
+        }
+        monitor.start(queue: .main)
+        pathMonitor = monitor
+    }
+
+    /// Restarts at once, so that the next request is already safe, then at most once per interval: a wake or a switch
+    /// comes as a burst of reports.
+    func networkChanged() {
+        guard cooldown == nil else {
+            changedDuringCooldown = true
+            return
+        }
+        restart()
+        cooldown = Task { [weak self, restartInterval] in
+            try? await Task.sleep(for: restartInterval)
+            guard let self else { return }
+            cooldown = nil
+            if changedDuringCooldown {
+                changedDuringCooldown = false
+                networkChanged()
+            }
+        }
+    }
+
+    /// Replaces the helper and, with it, every upstream connection: HTTP/2 connections to a dead path look alive until
+    /// TCP gives up, and probing them with PINGs would change the fingerprint. What is in flight fails, like Chromium's
+    /// ERR_NETWORK_CHANGED, and is not retried here. The next request starts the new helper.
+    func restart(because reason: String = "network changed") {
+        guard case .ready(let connection) = state else { return }
+        fpLog.notice("fingerprint helper restarts: \(reason, privacy: .public)")
+        state = .idle
+        process?.terminate()
         process = nil
+        connection.close(failing: .requestFailed(reason, status: 0))
+        failSockets(reason)
+    }
+
+    /// A helper that hangs still holds its socket open, so nothing else would ever notice.
+    private func watch(_ connection: Connection) {
+        Task { [weak self, weak connection] in
+            while let interval = self?.probeInterval {
+                try? await Task.sleep(for: interval)
+                guard let self, let connection, isCurrent(connection) else { return }
+                let before = connection.received.withLock { $0 }
+                let answered = (try? await withTimeout(seconds: probeTimeout) { try await connection.expectHello() }) != nil
+                guard isCurrent(connection) else { return }
+                if !answered, connection.received.withLock({ $0 }) == before {
+                    fpLog.error("fingerprint helper stopped answering")
+                    // A stopped process does not act on SIGTERM.
+                    if let process { kill(process.processIdentifier, SIGKILL) }
+                    restart(because: "helper stopped answering")
+                    return
+                }
+            }
+        }
+    }
+
+    private func isCurrent(_ connection: Connection) -> Bool {
+        if case .ready(let current) = state { return current === connection }
+        return false
     }
 
     private func sweepStaleSockets(in directory: URL) {
@@ -236,12 +391,13 @@ final class FingerprintProxy {
     /// A complete (non-streaming) request. Throws `.unavailable`/`.connectionLost` when the
     /// helper cannot serve it (fall back), `.requestFailed` when the upstream failed (do not).
     func perform(_ request: Request) async throws -> Response {
-        let connection = try await liveConnection()
         let id = UUID().uuidString
-        return try await withTaskCancellationHandler {
-            try await connection.perform(request, id: id)
-        } onCancel: {
-            connection.cancel(id)
+        return try await onLiveConnection { connection in
+            try await withTaskCancellationHandler {
+                try await connection.perform(request, id: id)
+            } onCancel: {
+                connection.cancel(id)
+            }
         }
     }
 
@@ -251,8 +407,18 @@ final class FingerprintProxy {
     func stream(_ request: Request) async throws -> StreamStart {
         var streaming = request
         streaming.stream = true
+        return try await onLiveConnection { [streaming] in try await $0.stream(streaming, id: UUID().uuidString) }
+    }
+
+    /// `.unavailable` from a connection that has closed means that nothing was sent: after a restart the new helper
+    /// takes the request.
+    private func onLiveConnection<T>(_ body: (Connection) async throws -> T) async throws -> T {
         let connection = try await liveConnection()
-        return try await connection.stream(streaming, id: UUID().uuidString)
+        do {
+            return try await body(connection)
+        } catch Error.unavailable where connection.isClosed {
+            return try await body(try await liveConnection())
+        }
     }
 
     private func liveConnection() async throws -> Connection {
@@ -265,8 +431,9 @@ final class FingerprintProxy {
     // MARK: WebSockets
 
     func webSocketOpen(id: Int, url: URL, headers: [(String, String)], protocols: [String]) async throws -> String {
-        let connection = try await liveConnection()
-        return try await connection.webSocketOpen(session: "w\(id)", url: url, headers: headers, protocols: protocols)
+        try await onLiveConnection {
+            try await $0.webSocketOpen(session: "w\(id)", url: url, headers: headers, protocols: protocols)
+        }
     }
 
     func webSocketSend(id: Int, text: String) {
@@ -312,8 +479,7 @@ final class FingerprintProxy {
     // MARK: Shutdown
 
     func shutdown() {
-        guard case .ready(let connection) = state else { return }
-        connection.shutdown()
+        if case .ready(let connection) = state { connection.close() }
         state = .failed("shut down", retryAt: .distantFuture)
         process?.terminate()
         process = nil
@@ -321,16 +487,24 @@ final class FingerprintProxy {
 
     // MARK: Timeout helper
 
+    /// Not a task group, which would wait for `body` even when it ignores cancellation (a helper that never answers).
     private func withTimeout<T: Sendable>(seconds: Double, _ body: @escaping @Sendable () async throws -> T) async throws -> T {
-        try await withThrowingTaskGroup(of: T.self) { group in
-            group.addTask { try await body() }
-            group.addTask {
-                try await Task.sleep(for: .seconds(seconds))
-                throw Error.unavailable("timeout")
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<T, Swift.Error>) in
+            let waiting = OSAllocatedUnfairLock<CheckedContinuation<T, Swift.Error>?>(initialState: continuation)
+            let finish: @Sendable (Result<T, Swift.Error>) -> Void = { result in
+                waiting.withLock { waiting in
+                    defer { waiting = nil }
+                    return waiting
+                }?.resume(with: result)
             }
-            guard let result = try await group.next() else { throw Error.unavailable("no result") }
-            group.cancelAll()
-            return result
+            let timer = Task {
+                try await Task.sleep(for: .seconds(seconds))
+                finish(.failure(Error.unavailable("timeout")))
+            }
+            Task {
+                do { finish(.success(try await body())) } catch { finish(.failure(error)) }
+                timer.cancel()
+            }
         }
     }
 }

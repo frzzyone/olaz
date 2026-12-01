@@ -21,7 +21,7 @@ private enum PollFormat {
     static func deadline(_ date: Date) -> String { deadline.string(from: date) }
     static func day(_ date: Date) -> String { day.string(from: date) }
 
-    static func percent(_ weight: Double) -> String { "\(Int((weight * 100).rounded()))%" }
+    static func percent(_ weight: Double) -> String { "\(clampedInt((weight * 100).rounded()))%" }
 }
 
 private struct PollChrome: ViewModifier {

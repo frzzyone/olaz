@@ -28,6 +28,8 @@ else
     echo "warning: fingerprint helper missing — the app will use URLSession" >&2
 fi
 cp Assets/olaz.icns "$APP/Contents/Resources/AppIcon.icns"
+cp LICENSE "$APP/Contents/Resources/LICENSE"
+[[ -f FingerprintHelper/build/THIRD_PARTY_NOTICES.txt ]] && cp FingerprintHelper/build/THIRD_PARTY_NOTICES.txt "$APP/Contents/Resources/"
 
 # SwiftPM resource bundle (JSModules/, Resources/) — found via ResourceLocator.
 RES_BUNDLE=".build/${CONFIG}/Olaz_Olaz.bundle"

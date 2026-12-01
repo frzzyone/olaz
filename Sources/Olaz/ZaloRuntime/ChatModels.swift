@@ -15,7 +15,7 @@ import AppKit
 //   {page:'main', typing:{convId, name}}
 //   {page:'main', transfer:TransferJSON|null}   // phone → PC message sync (transfer-adapter.js)
 // Swift → JS (`window.__zaloChat`):
-//   open(convId) · close(convId) · loadMore(convId) · sendText(convId, text, quoteMsgId?, mentions?) → Promise<'sent'|'not-open'|'not-ready'|'error'>
+//   open(convId) · close(convId) · loadMore(convId) · sendText(convId, text, quoteMsgId?, mentions?) → Promise<'sent'|'unconfirmed'|'not-open'|'not-ready'|'error'>
 //   mentionCandidates(convId, query, mentionedUids) → Promise<[{id, name, avatar, isAll}]>
 //   reactors(convId, msgId) → Promise<{tabs:[{type, key, emoji, image, total}],
 //                                      users:[{uid, name, avatar, isMe, total, icons:[{type, key, emoji, image, count}]}]} | null>
@@ -76,22 +76,47 @@ struct ComposerDraft: Equatable {
     }
 }
 
+/// What is being typed, per conversation, kept while the account is signed in (in memory only). A class: keeping a keystroke must not
+/// invalidate everything that observes the store it belongs to, and a composer that outlives a logout keeps writing to the box it was
+/// opened with, never to the next account's.
+final class ConversationDrafts {
+    private var drafts: [String: ComposerDraft] = [:]
+
+    func draft(for id: String) -> ComposerDraft? { drafts[id] }
+
+    func keep(_ draft: ComposerDraft, for id: String) {
+        let blank = draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        drafts[id] = blank ? nil : draft
+    }
+}
+
 /// Drafts the official client did not take, per conversation. Owned by the engine (above `ChatView`, which is
 /// rebuilt per conversation) so a failure that arrives after switching away is not lost; the next composer shown
 /// for that conversation takes it back. Several failures merge in order.
-struct FailedDraftStore: Equatable {
+struct FailedDraftStore {
+    /// Text still being typed. Here because it ends with the account exactly when this store does.
+    let saved = ConversationDrafts()
     private var drafts: [String: ComposerDraft] = [:]
     /// Conversations whose held draft was stashed `silent` (the caller already told the user why): giving it back shows no notice of its own.
     private var silent: Set<String> = []
+    /// Conversations whose held draft (or a part of it) may have been sent: the notice must not invite a second send.
+    private var unconfirmed: Set<String> = []
     /// Bumps on every stash so views can react.
     private(set) var revision = 0
 
     func has(_ id: String) -> Bool { drafts[id] != nil }
 
     /// `silent`: the failure is reported elsewhere (a specific toast), so putting the text back needs no "not sent" notice. A silent stash
-    /// merged with a normal one stays normal.
-    mutating func stash(_ draft: ComposerDraft, for id: String, silent isSilent: Bool = false) {
-        guard !draft.text.isEmpty else { return }
+    /// merged with a normal one stays normal. `session`: the `saved` box when the send began; a send answered after a logout is dropped.
+    /// The next text stashed for `id` may have been sent: whoever stashes it only knows that it was not confirmed.
+    mutating func noteUnconfirmed(_ id: String, from session: ConversationDrafts? = nil) {
+        if session == nil || session === saved { unconfirmed.insert(id) }
+    }
+
+    mutating func stash(_ draft: ComposerDraft, for id: String, silent isSilent: Bool = false, unconfirmed isUnconfirmed: Bool = false,
+                        from session: ConversationDrafts? = nil) {
+        guard !draft.text.isEmpty, session == nil || session === saved else { return }
+        if isUnconfirmed { noteUnconfirmed(id) }
         if drafts[id] == nil { if isSilent { silent.insert(id) } } else if !isSilent { silent.remove(id) }
         drafts[id] = drafts[id].map { $0.appending(draft) } ?? draft
         revision += 1
@@ -100,15 +125,33 @@ struct FailedDraftStore: Equatable {
     mutating func take(for id: String) -> ComposerDraft? { takeWithNotice(for: id)?.draft }
 
     /// The held draft and whether giving it back deserves the "not sent" notice.
-    mutating func takeWithNotice(for id: String) -> (draft: ComposerDraft, notice: Bool)? {
+    mutating func takeWithNotice(for id: String) -> (draft: ComposerDraft, notice: Bool, unconfirmed: Bool)? {
         let wasSilent = silent.remove(id) != nil
-        return drafts.removeValue(forKey: id).map { ($0, !wasSilent) }
+        return drafts.removeValue(forKey: id).map { ($0, !wasSilent, unconfirmed.remove(id) != nil) }
     }
 
     /// Everything held, leaving the store empty.
     mutating func drain() -> [(String, ComposerDraft)] {
-        defer { drafts = [:]; silent = [] }
+        defer { drafts = [:]; silent = []; unconfirmed = [] }
         return drafts.map { ($0.key, $0.value) }
+    }
+}
+
+/// What became of a text handed to the official client.
+enum SendTextOutcome: Equatable, Sendable {
+    case sent
+    /// Nothing was sent.
+    case failed
+    /// It may have been sent: no answer came, or the page went away. Never sent again by itself.
+    case unconfirmed
+
+    /// The adapter's answer; nil = none in time, a nil value = the page was reloaded or threw.
+    init(answer: JSBox?) {
+        switch answer?.value as? String {
+        case "sent": self = .sent
+        case "unconfirmed", nil: self = .unconfirmed
+        default: self = .failed
+        }
     }
 }
 
@@ -328,6 +371,11 @@ struct MessageMenu: Equatable, Sendable {
     var pinned = false
     /// "Chặn chia sẻ" is on in this conversation: nothing may be forwarded, copied or saved.
     var isProtected = false
+    /// Protected only because the official check could not be read.
+    var isUnverified = false
+    static let protectedText = "Trò chuyện này đã bật Chặn chia sẻ"
+    static let unverifiedText = "Chưa kiểm tra được quyền chia sẻ của trò chuyện này. Hãy thử lại sau giây lát."
+    var blockedText: String { isUnverified ? Self.unverifiedText : Self.protectedText }
 
     init() {}
 
@@ -345,6 +393,7 @@ struct MessageMenu: Equatable, Sendable {
         starred = row["starred"] as? Bool ?? false
         pinned = row["pinned"] as? Bool ?? false
         isProtected = row["protected"] as? Bool ?? false
+        isUnverified = row["unverified"] as? Bool ?? false
     }
 }
 
@@ -379,7 +428,7 @@ extension ChatMessage {
             isMine: json["isMine"] as? Bool ?? false,
             kind: Kind(json: json["kind"] as? [String: Any] ?? [:]),
             text: json["text"] as? String ?? "",
-            date: Date(timeIntervalSince1970: number(json["date"]) / 1000),
+            date: Date(timeIntervalSince1970: Double(clampedInt(number(json["date"]))) / 1000),
             status: Status(rawValue: json["status"] as? String ?? "") ?? .sent,
             quote: quote,
             reactions: reactions,
@@ -559,8 +608,7 @@ struct ReminderSnapshot: Equatable, Sendable {
         id = root["rid"] as? String ?? ""
         title = root["title"] as? String ?? ""
         let ms = (root["start"] as? NSNumber)?.doubleValue ?? 0
-        // Plausible timestamps only (1970 … 2100).
-        start = ms > 0 && ms < 4_102_444_800_000 ? Date(timeIntervalSince1970: ms / 1000) : nil
+        start = contentDate(ms)
         repeatLabel = root["repeat"] as? String ?? ""
         creatorName = root["creatorName"] as? String ?? ""
         onlyMe = flag("onlyMe"); isGroup = flag("isGroup"); canRsvp = flag("canRsvp"); canView = flag("canView"); deleted = flag("deleted")
@@ -638,6 +686,14 @@ func clampedInt(_ value: Double) -> Int {
 
 func clampedInt64(_ value: Double) -> Int64 { Int64(clampedInt(value)) }
 
+/// The sum of counts or sizes from content: many clamped values still overflow when added.
+func clampedSum<T: FixedWidthInteger>(_ values: some Sequence<T>) -> T { T(clampedInt(values.reduce(0.0) { $0 + Double($1) })) }
+
+/// A timestamp from content in ms; only plausible ones (1970 … 2100), anything else is sender noise.
+func contentDate(_ ms: Double) -> Date? {
+    ms > 0 && ms < 4_102_444_800_000 ? Date(timeIntervalSince1970: ms / 1000) : nil
+}
+
 /// The only links a message card may open: plain web pages. Mirrors the official `validOpenUrl` / `removeMaliciousScheme`
 /// guard but stricter (allow-list), because `file:`, `smb:`, `ssh:` or app schemes would launch or mount things.
 enum WebLink {
@@ -645,6 +701,14 @@ enum WebLink {
         guard let url, let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
               let host = url.host, !host.isEmpty else { return nil }
         return url
+    }
+
+    /// What text in a message may link to.
+    static func isTextLink(_ url: URL) -> Bool {
+        switch url.scheme?.lowercased() {
+        case "mailto", "tel": true
+        default: sanitized(url) != nil
+        }
     }
 
     @MainActor static func open(_ url: URL?) {
@@ -698,9 +762,7 @@ extension ChatMessage.Kind {
             card.actions = (json["actions"] as? [Any] ?? []).compactMap { $0 as? String }.filter { !$0.isEmpty }
             card.avatars = (json["avatars"] as? [Any] ?? []).compactMap { url($0) }
             card.reminderTitle = text("reminderTitle")
-            let start = number("reminderStart")
-            // Plausible timestamps only (1970 … 2100); anything else is sender noise.
-            card.reminderStart = start > 0 && start < 4_102_444_800_000 ? Date(timeIntervalSince1970: start / 1000) : nil
+            card.reminderStart = contentDate(number("reminderStart"))
             card.reminderRepeat = text("reminderRepeat")
             self = .ecard(card)
         case "oaMessage":
@@ -759,7 +821,7 @@ struct ReactionDetail: Equatable, Sendable {
 
     var isEmpty: Bool { users.isEmpty }
     /// "Tất cả" total (counts types without an icon too).
-    var total: Int { users.reduce(0) { $0 + $1.total } }
+    var total: Int { clampedSum(users.lazy.map(\.total)) }
 
     /// Fallback shown when the official client has no profile for a reactor.
     static let unknownName = "Người dùng Zalo"
@@ -801,7 +863,7 @@ struct ReactionDetail: Equatable, Sendable {
     /// Parses the `reactors` JS result; nil when it is not the expected object (JS `null` = unknown).
     init?(json: Any?) {
         guard let root = json as? [String: Any] else { return nil }
-        func int(_ value: Any?) -> Int { (value as? NSNumber)?.intValue ?? 0 }
+        func int(_ value: Any?) -> Int { max(0, clampedInt((value as? NSNumber)?.doubleValue ?? 0)) }
         tabs = (root["tabs"] as? [[String: Any]] ?? []).compactMap { row in
             ReactionIcon(json: row).map { Tab(icon: $0, total: int(row["total"])) }
         }
@@ -837,7 +899,7 @@ struct MessageTransferState: Equatable, Sendable {
     var message: String?
     // Optional detail from the official client (transfer-adapter.js `TransferJSON`).
     /// Official stage: modal / suggestion / openMobile / confirmMobile / waitForBackup /
-    /// conversationList / messages / otherMessages / downloading / decrypting / restoring.
+    /// conversationList / messages / otherMessages / downloading / decrypting / restoring / waitForNetwork.
     var stage: String? = nil
     var stageIndex: Int? = nil
     var stageCount: Int? = nil
@@ -849,8 +911,12 @@ struct MessageTransferState: Equatable, Sendable {
     var errorName: String? = nil
     /// Failed phase: `respondToTransfer(accept: true)` retries.
     var canRetry: Bool = false
+    /// The user hid the card; the sync goes on and the sidebar shows it.
+    var minimized: Bool = false
     /// Server-driven texts of the official first-login modal.
     var officialTitle: String? = nil
     var officialDescription: String? = nil
     var officialSuggestion: String? = nil
+
+    var isRunning: Bool { phase == .waitingForPhone || phase == .transferring }
 }

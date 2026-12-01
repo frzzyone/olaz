@@ -9,14 +9,9 @@ import Foundation
 ///
 /// Format: `[u32 4][u32 headerPickleSize]` then a pickle `[u32 payload][u32 jsonLen][json]`;
 /// file offsets in the JSON header are relative to `8 + headerPickleSize`.
-/// Entries flagged `unpacked` live beside the archive in `app.asar.unpacked/`.
+/// Entries flagged `unpacked` live beside the archive; the installer does not copy those, so they are not served.
+/// The header is not trusted: a damaged archive must be an error, because it is read at every launch.
 final class AsarArchive: @unchecked Sendable {
-    struct Entry {
-        let offset: Int
-        let size: Int
-        let unpacked: Bool
-    }
-
     enum AsarError: LocalizedError {
         case unreadable(URL)
         case badHeader
@@ -32,7 +27,7 @@ final class AsarArchive: @unchecked Sendable {
     let url: URL
     private let data: Data
     private let base: Int
-    private var entries: [String: Entry] = [:]
+    private var entries: [String: Range<Int>] = [:]
 
     init(url: URL) throws {
         self.url = url
@@ -43,25 +38,52 @@ final class AsarArchive: @unchecked Sendable {
         guard data.count > 16 else { throw AsarError.badHeader }
         let headerPickleSize = Int(data.u32(at: 4))
         let jsonLength = Int(data.u32(at: 12))
-        guard 16 + jsonLength <= data.count,
-              let json = try? JSONSerialization.jsonObject(with: data.subdata(in: 16..<(16 + jsonLength))) as? [String: Any]
+        guard 16 + jsonLength <= data.count else { throw AsarError.badHeader }
+        let header = data.subdata(in: 16..<(16 + jsonLength))
+        guard Self.isShallow(header), let json = try? JSONSerialization.jsonObject(with: header) as? [String: Any]
         else { throw AsarError.badHeader }
         base = 8 + headerPickleSize
+        guard base <= data.count else { throw AsarError.badHeader }
         index(json, prefix: "")
+    }
+
+    /// JSONSerialization recurses per level and overflows the stack of a background thread at a few hundred.
+    private static func isShallow(_ json: Data) -> Bool {
+        var depth = 0, inString = false, escaped = false
+        for byte in json {
+            if escaped { escaped = false; continue }
+            switch byte {
+            case UInt8(ascii: "\\") where inString: escaped = true
+            case UInt8(ascii: "\""): inString.toggle()
+            case UInt8(ascii: "{") where !inString, UInt8(ascii: "[") where !inString:
+                depth += 1
+                if depth > 128 { return false }
+            case UInt8(ascii: "}") where !inString, UInt8(ascii: "]") where !inString: depth -= 1
+            default: break
+            }
+        }
+        return true
     }
 
     private func index(_ node: [String: Any], prefix: String) {
         guard let files = node["files"] as? [String: Any] else { return }
-        for (name, value) in files {
+        for (name, value) in files where !name.isEmpty && name != "." && name != ".." && !name.contains("/") {
             guard let child = value as? [String: Any] else { continue }
             let path = prefix.isEmpty ? name : "\(prefix)/\(name)"
             if child["files"] != nil {
                 index(child, prefix: path)
-            } else if let size = (child["size"] as? NSNumber)?.intValue {
-                let offset = Int((child["offset"] as? String) ?? "0") ?? 0
-                entries[path] = Entry(offset: offset, size: size, unpacked: child["unpacked"] as? Bool ?? false)
+            } else if child["unpacked"] as? Bool != true, let range = byteRange(of: child) {
+                entries[path] = range
             }
         }
+    }
+
+    private func byteRange(of entry: [String: Any]) -> Range<Int>? {
+        guard let number = entry["size"] as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+              let size = Int(exactly: number.doubleValue),
+              let offset = (entry["offset"] as? String).flatMap({ Int($0) }),
+              offset >= 0, size >= 0, size <= data.count - base, offset <= data.count - base - size else { return nil }
+        return base + offset..<base + offset + size
     }
 
     func contains(_ path: String) -> Bool { entries[normalize(path)] != nil }
@@ -69,16 +91,7 @@ final class AsarArchive: @unchecked Sendable {
     /// Bytes of a file inside the archive, e.g. `pc-dist/login.html`.
     func read(_ path: String) -> Data? {
         let key = normalize(path)
-        guard let entry = entries[key] else { return nil }
-        if entry.unpacked {
-            let unpackedURL = url.deletingLastPathComponent()
-                .appendingPathComponent("app.asar.unpacked")
-                .appendingPathComponent(key)
-            return try? Data(contentsOf: unpackedURL)
-        }
-        let start = base + entry.offset
-        guard start + entry.size <= data.count else { return nil }
-        return data.subdata(in: start..<(start + entry.size))
+        return entries[key].map { data.subdata(in: $0) }
     }
 
     func paths(withPrefix prefix: String) -> [String] {

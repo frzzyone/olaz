@@ -41,10 +41,17 @@ final class OfficialClientHost: NSObject {
     private let pathMonitor = NWPathMonitor()
     private(set) var currentPage: Page?
 
-    /// Renderer console output and uncaught errors.
+    /// Renderer console output and uncaught errors, in full: it can hold anything the official code logs (message
+    /// text, names, tokens), so it is for the screen and the developer console, never for a file.
     var onConsole: ((String) -> Void)? {
         get { consoleHandler.sink }
         set { consoleHandler.sink = newValue }
+    }
+
+    /// The part of the console that may be written to disk: see `ConsoleHandler.diagnostic`.
+    var onDiagnostic: ((String) -> Void)? {
+        get { consoleHandler.diagnosticSink }
+        set { consoleHandler.diagnosticSink = newValue }
     }
 
     /// Navigation callbacks (Electron's did-start-loading / did-finish-load).
@@ -56,6 +63,8 @@ final class OfficialClientHost: NSObject {
     private var finishedPicks: Set<UUID> = []
     enum PageEvent {
         case startedLoading
+        /// The previous page is gone: another one has committed, or its process died.
+        case ended
         case finishedLoading(Page)
         case failed(Error)
     }
@@ -280,6 +289,11 @@ extension OfficialClientHost: WKNavigationDelegate {
         onPageEvent?(.startedLoading)
     }
 
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        network.closeAllSockets() // the previous page's: this one's scripts have not run yet
+        onPageEvent?(.ended)
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         if let currentPage { onPageEvent?(.finishedLoading(currentPage)) }
     }
@@ -317,6 +331,9 @@ extension OfficialClientHost: WKNavigationDelegate {
     /// Electron's renderer process can crash; WebKit's content process too. Reload.
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         hostLog.error("web content process terminated — reloading")
+        network.closeAllSockets()
+        // Whatever the dead page held (a schema migration others wait for) ends now, also if the reload never navigates.
+        onPageEvent?(.ended)
         webView.reload()
     }
 }
@@ -481,9 +498,12 @@ final class AsarSchemeHandler: NSObject, WKURLSchemeHandler {
       self.__zhostFwd = fwd;
       /*DEBUG_EVAL*/
       const errText = (e) => e ? (e.name || '') + ': ' + (e.message || e) : String(e);
-      self.addEventListener('error', (e) => fwd('error', e.message));
-      self.addEventListener('unhandledrejection', (e) => fwd('unhandledrejection', errText(e.reason)));
-      for (const lvl of ['warn', 'error']) { const o = console[lvl]; console[lvl] = (...a) => { fwd('console.' + lvl, a.map((x) => x instanceof Error ? errText(x) : (typeof x === 'string' ? x : '')).join(' ')); return o.apply(console, a); }; }
+      // Official code runs here too: what it logs or throws can hold private data, so only the kind and the script
+      // position are forwarded (they end up in the log on disk).
+      const where = (stack, skip) => { const m = /([^\\/@\\s(]+):(\\d+):(\\d+)\\)?$/.exec(String(stack || '').split('\\n')[skip] || ''); return m ? '@ ' + m[1].split('?')[0] + ':' + m[2] + ':' + m[3] : ''; };
+      self.addEventListener('error', (e) => fwd('error', where(e.filename + ':' + e.lineno + ':' + e.colno, 0)));
+      self.addEventListener('unhandledrejection', (e) => fwd('unhandledrejection', ((e.reason && e.reason.name) || '') + ' ' + where(e.reason && e.reason.stack, 0)));
+      for (const lvl of ['warn', 'error']) { const o = console[lvl]; console[lvl] = (...a) => { fwd('console.' + lvl, where(new Error().stack, 1)); return o.apply(console, a); }; }
       // The sync-v2 sub-worker writes imported messages through its "lite IDB" path, whose
       // encryption-state store needs the DB client (`database-manager.createQueryBuilder`).
       // Zalo's own SQLite-migrated clients never take this path and nothing in a web worker
@@ -561,23 +581,55 @@ final class AsarSchemeHandler: NSObject, WKURLSchemeHandler {
 
 // MARK: - Console / error capture
 
-private final class ConsoleHandler: NSObject, WKScriptMessageHandler {
+final class ConsoleHandler: NSObject, WKScriptMessageHandler {
     static let name = "zlog"
+    /// Official console output is posted as an object, with the position of the call (warnings and errors only: a
+    /// stack per `console.log` would cost too much). Olaz's host scripts post plain strings. Text the page shows or
+    /// receives can only get here through `console`, so it can never arrive as a string.
     static let script = """
     (() => {
-      const post = (lvl, a) => { try { webkit.messageHandlers.zlog.postMessage(lvl + ' ' + a.map(x => { try { return typeof x === 'string' ? x : (x instanceof Error ? x.message + ' | ' + (x.stack || '').split('\\n').slice(0, 3).join(' < ') : JSON.stringify(x)); } catch { return String(x); } }).join(' ').slice(0, 1200)); } catch {} };
-      for (const lvl of ['log','warn','error','info']) { const o = console[lvl]; console[lvl] = (...a) => { post('[' + lvl + ']', a); return o.apply(console, a); }; }
-      addEventListener('error', e => post('[uncaught]', [e.message + ' @ ' + e.filename + ':' + e.lineno + ':' + e.colno]));
-      addEventListener('unhandledrejection', e => post('[unhandled]', [e.reason instanceof Error ? e.reason : (() => { try { const j = JSON.stringify(e.reason, (k, v) => typeof v === 'string' && v.length > 60 ? v.slice(0, 60) + '…' : v); return j && j !== '{}' ? j.slice(0, 400) : String(e.reason); } catch { return String(e.reason); } })()]));
+      const text = (a) => a.map(x => { try { return typeof x === 'string' ? x : (x instanceof Error ? x.message + ' | ' + (x.stack || '').split('\\n').slice(0, 3).join(' < ') : JSON.stringify(x)); } catch { return String(x); } }).join(' ').slice(0, 1200);
+      const frame = (stack, skip) => { const m = /([^\\/@\\s(]+):(\\d+):(\\d+)\\)?$/.exec(String(stack || '').split('\\n')[skip] || ''); return m ? m[1].split('?')[0] + ':' + m[2] + ':' + m[3] : ''; };
+      const post = (level, at, a) => { try { webkit.messageHandlers.zlog.postMessage({ level, at, text: text(a) }); } catch {} };
+      for (const lvl of ['log','warn','error','info']) { const o = console[lvl]; console[lvl] = (...a) => { post(lvl, lvl === 'warn' || lvl === 'error' ? frame(new Error().stack, 1) : '', a); return o.apply(console, a); }; }
+      addEventListener('error', e => post('uncaught', frame(e.filename + ':' + e.lineno + ':' + e.colno, 0), [e.message + ' @ ' + e.filename + ':' + e.lineno + ':' + e.colno]));
+      addEventListener('unhandledrejection', e => post('unhandled', frame(e.reason && e.reason.stack, 0), [e.reason instanceof Error ? e.reason : (() => { try { const j = JSON.stringify(e.reason, (k, v) => typeof v === 'string' && v.length > 60 ? v.slice(0, 60) + '…' : v); return j && j !== '{}' ? j.slice(0, 400) : String(e.reason); } catch { return String(e.reason); } })()]));
     })();
     """
     var sink: ((String) -> Void)?
+    var diagnosticSink: ((String) -> Void)?
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard OfficialClientHost.admits(message, handler: "zlog") else { return }
-        let line = "\(message.body)"
+        let line: String
+        if let official = message.body as? [String: Any] {
+            line = "[\(official["level"] as? String ?? "log")] \(official["text"] as? String ?? "")"
+        } else {
+            line = "\(message.body)"
+        }
         hostLog.debug("\(line, privacy: .private)")
         sink?(line)
+        if let diagnostic = Self.diagnostic(message.body) { diagnosticSink?(diagnostic) }
+    }
+
+    /// What a console message leaves in the log on disk. A host script's own line (a string) is kept. Official output
+    /// (an object) is reduced to its level and script position, and only for warnings and errors. What workers
+    /// forward keeps the worker's name and position, not the text.
+    static func diagnostic(_ body: Any) -> String? {
+        if let official = body as? [String: Any] {
+            guard let level = official["level"] as? String, ["warn", "error", "uncaught", "unhandled"].contains(level) else { return nil }
+            let at = official["at"] as? String ?? ""
+            let position = at.wholeMatch(of: #/[\w.\-]{1,80}:\d{1,7}:\d{1,7}/#) != nil ? at : "?"
+            return "[\(level)] @ \(position)"
+        }
+        guard let line = body as? String else { return nil }
+        if line.hasPrefix("[worker:error] ") {
+            let parts = line.split(separator: " ")
+            let position = line.range(of: " @", options: .backwards).map { String(line[$0.upperBound...]) } ?? ""
+            let file = position.split(separator: "/").last.map(String.init) ?? ""
+            return "[worker:error] \(parts.count > 1 ? parts[1] : "?") @ \(file.wholeMatch(of: #/[\w.\-]{1,80}:\d{0,7}/#) != nil ? file : "?")"
+        }
+        return line
     }
 }
 

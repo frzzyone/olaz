@@ -42,7 +42,8 @@
   const str = (v) => (typeof v === 'string' ? v : '');
   const num = (v) => { const n = Number(v); return Number.isFinite(n) ? Math.max(-Number.MAX_SAFE_INTEGER, Math.min(Number.MAX_SAFE_INTEGER, n)) : 0; };
   const seconds = (d) => { const n = num(d); return n > 600 ? Math.round(n / 1000) : Math.round(n); };
-  const scrubErr = (e) => String((e && (e.name + ':' + e.message)) || e).replace(/https?:\/\/\S+/g, '<url>').replace(/\d{5,}/g, '<id>').slice(0, 80);
+  // What a diagnostic line may say about an error: a code or a name, never its text (the lines are written to disk).
+  const scrubErr = (e) => { const v = String(e && typeof e === 'object' ? (e.error_code ?? e.code ?? e.name) : e); return /^[\w.:-]{1,40}$/.test(v) ? v.replace(/\d{6,}/g, '<id>') : 'error'; };
   const parseJSON = (v) => { if (v && typeof v === 'object') return v; if (typeof v !== 'string' || !v) return {}; try { const r = JSON.parse(v); return r && typeof r === 'object' ? r : {}; } catch { return {}; } };
   const isFakeId = (id) => !id || String(id).includes('_') || String(id) === '0';
   // The DB index order of msgIds: shorter strings first, then plain string order.

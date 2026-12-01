@@ -20,7 +20,7 @@
 //   realtime      Redux store subscription; incoming messages arrive through the official sync.
 //   typing        wraps the official typing manager's `addItemTyping`.
 //
-// Swift → JS : open(convId) close(convId) loadMore(convId) sendText(convId, text, quoteMsgId?, mentions?) → 'sent'|'not-open'|'not-ready'|'error'
+// Swift → JS : open(convId) close(convId) loadMore(convId) sendText(convId, text, quoteMsgId?, mentions?) → 'sent'|'unconfirmed'|'not-open'|'not-ready'|'error'
 //              markRead(convId) react(convId, msgId, emoji)
 //              resolveMedia(convId, msgId, 'photo'|'videoThumb'|'video') → Promise<{state:'ok', path, source, quality}
 //                | {state:'expired'} | {state:'unavailable', reason} | {state:'unsupported'}>
@@ -121,7 +121,8 @@
     if (!key) return null;
     return { type: String(t), key, emoji: KNOWN_EMOJI.get(String(t)) || EMOJI_BY_CODE.get(key) || key, image: iconImage(key) };
   };
-  const scrubErr = (e) => String((e && (e.name + ':' + e.message)) || e).replace(/https?:\/\/\S+/g, '<url>').replace(/\d{5,}/g, '<id>').slice(0, 80);
+  // What a diagnostic line may say about an error: a code or a name, never its text (the lines are written to disk).
+  const scrubErr = (e) => { const v = String(e && typeof e === 'object' ? (e.error_code ?? e.code ?? e.name) : e); return /^[\w.:-]{1,40}$/.test(v) ? v.replace(/\d{6,}/g, '<id>') : 'error'; };
 
   // ---- services (resolved lazily from the official DI container / module cache) ----
   const S = { friends: null, groups: null, modulesLoading: false };
@@ -157,7 +158,7 @@
       Promise.all([S.io.getFriendManagerModule(), S.io.getGroupManagerModule()]).then(([f, g]) => {
         S.friends = f.default || f; S.groups = g.default || g;
         track.nameRetries = 0; remapAll();
-      }).catch((e) => { S.modulesLoading = false; diag('friend/group modules: ' + e); });
+      }).catch((e) => { S.modulesLoading = false; diag('friend/group modules: ' + scrubErr(e)); });
     }
     hookTyping();
     hookReactions();
@@ -315,13 +316,20 @@
     return '';
   };
   // `{msg:{vi,en}, highLightsV2:[…]}` → text with the "%N$s" placeholders filled (`getPreviewMsgInfoChat`, offset ~8294950).
+  // One pass over the template, at most INFO_MAX characters: the sender writes both, and a name that holds a placeholder is text (filling
+  // it again would grow the result exponentially).
+  const INFO_MAX = 4000;
   const infoText = (p) => {
     if (!p || typeof p !== 'object') return '';
     const msg = p.msg;
-    let s = msg && typeof msg === 'object' ? str(msg.vi) || str(msg.en) : str(msg);
-    if (!s) return '';
-    (Array.isArray(p.highLightsV2) ? p.highLightsV2 : []).forEach((h, i) => { s = s.split(`%${i + 1}$s`).join(highlightText(h)); });
-    return s.replace(/%\d+\$s/g, '').trim();
+    const s = msg && typeof msg === 'object' ? str(msg.vi) || str(msg.en) : str(msg);
+    const names = Array.isArray(p.highLightsV2) ? p.highLightsV2 : [];
+    let room = INFO_MAX;
+    return s.replace(/%(\d+)\$s/g, (_, n) => {
+      const name = room > 0 ? highlightText(names[Number(n) - 1]).slice(0, room) : '';
+      room -= name.length;
+      return name;
+    }).slice(0, INFO_MAX).trim();
   };
   const nameDisplay = (uid, fallback) => (uid ? cachedName(String(uid)) : '') || fallback || '';
 
@@ -425,14 +433,14 @@
     const partner = isGroupId(convId) ? str(((Array.isArray(p.descInfo) && p.descInfo[0]) || {}).uid) : convId;
     if (ty === 2 || ty === 3) {
       const name = nameDisplay(partner, str(o.title));
-      return { kind: Object.assign(base, { style: 'friend', title: name ? FALLBACK.becameFriends.replace('$0$', name.length > 20 ? name.slice(0, 20) + '...' : name) : '', description: '', avatars: [meNow() && avatarOf(meNow()) || myAvatar(), partner && avatarOf(partner)].filter(Boolean) }), text: preview };
+      return { kind: Object.assign(base, { style: 'friend', title: name ? FALLBACK.becameFriends.replace('$0$', () => (name.length > 20 ? name.slice(0, 20) + '...' : name)) : '', description: '', avatars: [meNow() && avatarOf(meNow()) || myAvatar(), partner && avatarOf(partner)].filter(Boolean) }), text: preview };
     }
     const reminder = reminderOf(o, p);
     if (reminder) return { kind: Object.assign(base, { style: 'reminder', reminderTitle: reminder.title, reminderStart: reminder.start, reminderRepeat: reminder.repeat }), text: preview };
     const actions = (Array.isArray(p.actions) ? p.actions : []).map((a) => str(a && a.name)).filter(Boolean).slice(0, 2);
     if (ty === 1 && !base.title && !base.description) {
       const name = nameDisplay(partner, '');
-      return { kind: Object.assign(base, { style: 'birthday', title: name ? FALLBACK.birthdayToday.replace('$0$', name.length > 20 ? name.slice(0, 20) + '...' : name) : '', avatars: [partner && avatarOf(partner)].filter(Boolean) }), text: preview };
+      return { kind: Object.assign(base, { style: 'birthday', title: name ? FALLBACK.birthdayToday.replace('$0$', () => (name.length > 20 ? name.slice(0, 20) + '...' : name)) : '', avatars: [partner && avatarOf(partner)].filter(Boolean) }), text: preview };
     }
     return { kind: Object.assign(base, { actions }), text: preview };
   };
@@ -876,7 +884,7 @@
         try { if (conId && result) post({ page: 'main', typing: { convId: String(conId), name: '' } }); } catch {}
         return result;
       };
-    } catch (e) { hookedTyping = false; diag('typing hook: ' + (e && e.message || e)); }
+    } catch (e) { hookedTyping = false; diag('typing hook: ' + scrubErr(e)); }
   };
 
   // ---- state publishing ----
@@ -1028,34 +1036,71 @@
     return { cc, info, direct: cc.convId !== convId };
   };
 
-  const doSendText = async (convId, text, quoteMsgId, mentions) => {
+  const clearBanner = (cc) => safe(() => cc._quoteBannerData._clear(), null);
+  // `step` (see `serial`): once it is over nothing more is sent, and the quote banner may belong to a newer send.
+  const doSendText = async (convId, text, quoteMsgId, mentions, step) => {
     convId = String(convId);
     const box = await boxFor(convId, !!quoteMsgId);
     if (typeof box === 'string') return box;
+    if (step.over) return 'error';
     const { cc, info, direct } = box;
+    if (quoteMsgId && !direct) step.banner = cc;
     try {
       let quoted = false;
       if (quoteMsgId) {
         const target = findMessage(convId, quoteMsgId);
-        if (target) { await cc._replyMessage(target, false); quoted = true; }
-        else diag('send: quoted message not found');
+        if (target) {
+          // Again when an older send's quote landed meanwhile; the tick lets that send say so.
+          do { step.stale = false; await cc._replyMessage(target, false); } while (!step.over && (await sleep(0), step.stale));
+          quoted = true;
+        } else diag('send: quoted message not found');
       }
+      if (step.over) {
+        // Our quote opened too late: it is not the banner of whatever is being sent now.
+        if (!activeStep) clearBanner(cc); else activeStep.stale = true;
+        return 'error';
+      }
+      if (step.stale) clearBanner(cc);
       const list = isGroupId(convId) ? cleanMentions(mentions, String(text)) : [];
+      step.handed = true;
       await cc._processSendMessage(MSG.TEXT, String(text), list, quoted, true, info, true, null, null);
       await sleep(50);
     } catch (e) {
       diag('send failed: ' + scrubErr(e));
       return 'error';
     } finally {
-      if (quoteMsgId && !direct) safe(() => cc._quoteBannerData._clear(), null);
+      if (quoteMsgId && !direct && !step.over) clearBanner(cc);
       dirty = true; schedule();
     }
     return 'sent';
   };
   let sendChain = Promise.resolve();
-  // One send at a time through the controller (text, attachments, cards).
+  // One send at a time through the controller: they share its quote banner. A step that has not settled after STEP_MS is over: the next
+  // one starts, and it answers 'unconfirmed' when the official client already has the message, else 'error' (it stops where it is and
+  // sends nothing any more). One that waited longer than QUEUE_MS fails unsent rather than going out late. Nothing is ever sent again.
+  const STEP_MS = 60000, QUEUE_MS = 70000;
+  let activeStep = null;
   const serial = (fn) => {
-    const run = sendChain.then(fn);
+    const queued = Date.now();
+    const run = sendChain.then(() => new Promise((resolve, reject) => {
+      if (Date.now() - queued > QUEUE_MS) { diag('send: waited too long'); resolve('error'); return; }
+      const step = { over: false, handed: false, stale: false, banner: null };
+      activeStep = step;
+      const end = (settle) => (value) => {
+        if (step.over) return;
+        step.over = true;
+        activeStep = null;
+        clearTimeout(timer);
+        settle(value);
+      };
+      const timer = setTimeout(() => {
+        if (step.over) return;
+        diag('send: no answer');
+        if (step.banner) clearBanner(step.banner);
+        end(resolve)(step.handed ? 'unconfirmed' : 'error');
+      }, STEP_MS);
+      Promise.resolve(step).then(fn).then(end(resolve), end(reject));
+    }));
     sendChain = run.catch(() => {});
     return run;
   };
@@ -1188,7 +1233,7 @@
       return done('unavailable', { reason: 'no-path' });
     } catch (e) {
       const cls = mediaFailureClass(e);
-      diag('resolveMedia video failed: ' + cls + ' ' + String((e && (e.name + ':' + e.message)) || e).replace(/https?:\/\/\S+/g, '<url>').slice(0, 80));
+      diag('resolveMedia video failed: ' + cls + ' ' + scrubErr(e));
       return done('unavailable', { reason: cls });
     }
   };
@@ -1211,7 +1256,7 @@
       } else {
         cands = loc.d([loc.b.ThumbUrl], msg);
       }
-    } catch (e) { diag('resolveMedia candidates: ' + (e && e.message || e)); }
+    } catch (e) { diag('resolveMedia candidates: ' + scrubErr(e)); }
     cands = cands.filter((c) => c && c.url);
     if (!cands.length) return done('unavailable', { reason: 'no-source' });
     // 1. A copy the official client already stored.
@@ -1227,7 +1272,7 @@
         await mods.loadPC({ url: c.url, localPath: c.localPath, msgId: msg.msgId, mediaId, sendDttm: msg.sendDttm, timeout: 25000 });
         // `loadPC` resolves only after the official downloader reported the file saved at `localPath`.
         return done('ok', { path: c.localPath, source: 'download', quality: c.type });
-      } catch (e) { classes.push(mediaFailureClass(e)); diag('resolveMedia candidate ' + c.type + ' failed: ' + String((e && (e.name + ':' + e.message)) || e).replace(/https?:\/\/\S+/g, '<url>').slice(0, 80)); }
+      } catch (e) { classes.push(mediaFailureClass(e)); diag('resolveMedia candidate ' + c.type + ' failed: ' + scrubErr(e)); }
     }
     const gone = classes.every((k) => k === 'http-404' || k === 'http-410' || k === 'dns');
     const old = safe(() => (mods.expired ? !!mods.expired(msg.sendDttm, msg.toUid || convId) : false), false);
@@ -1243,7 +1288,7 @@
       resolveMediaNow(convId, msgId, kind),
       // A whole video downloads (and decrypts) before it plays.
       sleep(kind === 'video' ? 600000 : 60000).then(() => ({ state: 'unavailable', reason: 'timeout' })),
-    ]).catch((e) => { diag('resolveMedia ' + (e && e.message || e)); return { state: 'unavailable', reason: 'error' }; })
+    ]).catch((e) => { diag('resolveMedia ' + scrubErr(e)); return { state: 'unavailable', reason: 'error' }; })
       .finally(() => { mediaFlights.delete(key); });
     mediaFlights.set(key, flight);
     return flight;
@@ -1276,7 +1321,7 @@
         if (stale()) { deactivate(convId); return; }
         // The chat view marks its loader active so the official in-memory message cache follows the conversation.
         safe(() => S.loader.cacheMessageLoader.get(convId).active(), null);
-      } catch (e) { diag('open ' + (e && e.message || e)); }
+      } catch (e) { diag('open ' + scrubErr(e)); }
       if (!stale()) { openingId = null; remapAll(); }
     },
     async close(convId) {
@@ -1284,7 +1329,7 @@
       if (track.id === convId || openingId === convId) { openSeq++; openingId = null; }
       if (track.id === convId) track.id = null;
       deactivate(convId);
-      try { if (S.opener) await S.opener.closeConversation(convId); } catch (e) { diag('close ' + (e && e.message || e)); }
+      try { if (S.opener) await S.opener.closeConversation(convId); } catch (e) { diag('close ' + scrubErr(e)); }
     },
     async loadMore(convId) {
       convId = String(convId);
@@ -1301,7 +1346,7 @@
       try {
         const res = await cc._loadMoreMessages();
         if (Array.isArray(res)) loaded = res.length;
-      } catch (e) { diag('loadMore ' + (e && e.message || e)); }
+      } catch (e) { diag('loadMore ' + scrubErr(e)); }
       await waitFor(() => !loading(), 15000);
       await sleep(100);
       if (track.id !== convId) return;
@@ -1316,7 +1361,7 @@
       dirty = true; schedule();
     },
     // Sends share the controller's quote banner: run them one at a time.
-    sendText(convId, text, quoteMsgId, mentions) { return serial(() => doSendText(convId, text, quoteMsgId, mentions)); },
+    sendText(convId, text, quoteMsgId, mentions) { return serial((step) => doSendText(convId, text, quoteMsgId, mentions, step)); },
     // Group members for the composer's @-popover, through the official suggestion engine.
     async mentionCandidates(convId, query, mentioned) {
       convId = String(convId);
@@ -1336,7 +1381,7 @@
           const isAll = !!x.isMentionAll || String(x.id) === '-1';
           return { id: String(x.id), name: isAll ? 'All' : (str(x.dName) || nameOf(String(x.id))), avatar: isAll ? '' : (avatarOf(String(x.id)) || str(x.avatar)), isAll };
         });
-      } catch (e) { diag('mentionCandidates ' + (e && e.message || e)); return []; }
+      } catch (e) { diag('mentionCandidates ' + scrubErr(e)); return []; }
     },
     // Who reacted to a message ("Biểu cảm" popup): the official reacted list (`{uid:{rType:count}}`) with the
     // popup's own tab / row ordering. Unknown profiles are fetched like module "7itQ" `b(uids)` does
@@ -1403,7 +1448,7 @@
       await waitFor(() => controller() && controller().convId === convId, 3000);
       const cc = controller();
       if (!cc || cc.convId !== convId) return;
-      try { await cc.readMessageOfConv(convId); } catch (e) { diag('markRead ' + (e && e.message || e)); }
+      try { await cc.readMessageOfConv(convId); } catch (e) { diag('markRead ' + scrubErr(e)); }
     },
     async react(convId, msgId, emoji) {
       convId = String(convId);
@@ -1417,7 +1462,7 @@
         S.reactSender.sendReaction(convId, reaction, clientId, target);
         const rec = S.reactCache.generateReactMsg(convId, reaction, clientId, target);
         S.reactCache.onReceiveReactions({ [rec.rMsgId]: rec }, () => {}, 'msg.sendReaction');
-      } catch (e) { diag('react ' + (e && e.message || e)); }
+      } catch (e) { diag('react ' + scrubErr(e)); }
       reactionFetched.delete(String(target.msgId));
       setTimeout(() => { fetchReactions([String(target.msgId)]); }, 500);
     },

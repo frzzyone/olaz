@@ -53,7 +53,8 @@
     const d = e.data && typeof e.data === 'object' ? e.data : null;
     return String(e.error_code ?? e.code ?? (d && d.error_code) ?? e.status ?? '');
   };
-  const scrub = (e) => String((e && (e.name || e.message)) || e).replace(/\d{5,}/g, '<id>').slice(0, 60);
+  // What a diagnostic line may say about an error: a code or a name, never its text (the lines are written to disk).
+  const scrub = (e) => { const v = String(e && typeof e === 'object' ? (e.error_code ?? e.code ?? e.name) : e); return /^[\w.:-]{1,40}$/.test(v) ? v.replace(/\d{6,}/g, '<id>') : 'error'; };
   // The official UI passes the poll id as the JSON number found in `message.params` (cache and DB are keyed by it).
   const rawId = (s) => { const t = String(s); return /^\d+$/.test(t) && Number.isSafeInteger(Number(t)) ? Number(t) : t; };
 

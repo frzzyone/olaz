@@ -1,0 +1,42 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: xcode-27
+    timeout-minutes: 30
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.app/Contents/Developer
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.4"
+          cache: false
+      - name: Go
+        run: cd FingerprintHelper && go mod verify && go vet ./... && go test -race ./...
+      - name: Helper
+        run: |
+          zsh scripts/build-fingerprint-helper.sh
+          # One at a time: Xcode 27's lipo takes only one architecture here.
+          for arch in arm64 x86_64; do lipo FingerprintHelper/build/olaz-fingerprint-helper -verify_arch $arch; done
+      - name: Scripts
+        run: |
+          for f in scripts/*.sh; do zsh -n "$f"; done
+          for f in Sources/Olaz/HostScripts/*.js Sources/Olaz/JSModules/*.js; do node --check "$f"; done
+      # Live-network tests need OLAZ_NETWORK_TESTS, which is never set here.
+      # Serially: several suites share the main thread, and the runner has few cores.
+      - name: Test
+        run: swift test --no-parallel
+      - name: Release build
+        run: swift build -c release

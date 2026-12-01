@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 )
 
 const (
@@ -46,20 +47,33 @@ func main() {
 	// Die with the parent (Olaz terminates us explicitly, this is the backstop) and on signals.
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT)
-	go func() {
-		<-sigs
-		listener.Close()
+	shutdown := func() {
 		os.Remove(*socketPath)
 		os.Exit(0)
+	}
+	go func() {
+		<-sigs
+		shutdown()
+	}()
+	// A killed Olaz sends no signal. Its socket normally closes; this covers an Olaz that died
+	// before connecting, or whose descriptor something else still holds. The second test is for
+	// a parent that died before we read its pid.
+	parent := os.Getppid()
+	go func() {
+		for range time.Tick(time.Second) {
+			if pid := os.Getppid(); pid != parent || pid == 1 {
+				shutdown()
+			}
+		}
 	}()
 
 	log.Printf("fingerprint-helper v%d (%s) listening on %s", helperVersion, profileName, *socketPath)
-	for {
-		conn, err := listener.Accept()
-		if err != nil {
-			log.Printf("accept: %v", err)
-			return
-		}
-		go handleConn(conn)
+	// One Olaz, one connection: when it ends there is nobody left to work for.
+	conn, err := listener.Accept()
+	if err != nil {
+		log.Printf("accept: %v", err)
+		return
 	}
+	handleConn(conn)
+	shutdown()
 }

@@ -34,6 +34,7 @@ enum EngineProbe {
         host.onPageEvent = { event in
             switch event {
             case .startedLoading: mainProcess.pageDidStartLoading()
+            case .ended: mainProcess.pageDidEnd()
             case .finishedLoading(let page): print("[probe] loaded \(page.rawValue)"); mainProcess.pageDidFinishLoading(page)
             case .failed(let error): print("[probe] navigation failed: \(error.localizedDescription)")
             }

@@ -135,6 +135,7 @@ struct RendererFileAccessTests {
         #expect(await call("$znode.fs.writeFile", [secret, "x"]).hasPrefix("ERR EACCES"))
         #expect(await call("$zFileManager.writeBufferToPath", [secret, "x"]).hasPrefix("ERR EACCES"))
         #expect(text(secret) == "secret")
+        EngineLog.shared.flush()
         let log = try String(contentsOf: EngineLog.shared.url, encoding: .utf8)
         #expect(!log.contains(base.lastPathComponent))
     }

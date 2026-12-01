@@ -16,6 +16,13 @@ enum ComposerOutcome: Equatable, Sendable {
 
     static let genericFailure = "Không gửi được. Hãy thử lại."
 
+    /// One text to several conversations. Only a send that reached nobody may be offered again.
+    init(sent: Int, unconfirmed: Int, of total: Int) {
+        if unconfirmed > 0 { self = .pending(CardActionOutcome.noAnswerText) }
+        else if sent == 0 { self = .failed(Self.genericFailure) }
+        else { self = sent == total ? .done : .pending("Đã gửi tới \(sent)/\(total) hội thoại.") }
+    }
+
     init(json: Any?) {
         guard let root = json as? [String: Any], let status = root["status"] as? String else {
             self = .failed(Self.genericFailure)
@@ -149,9 +156,9 @@ extension ZaloEngine {
 
     func shareScreenshot(_ share: ScreenshotShare, to ids: [String]) async -> ComposerOutcome {
         if let text = share.text {
-            var sent = 0
-            for id in ids where await sendText(text, to: id) { sent += 1 }
-            return sent > 0 ? .done : .failed(ComposerOutcome.genericFailure)
+            var outcomes: [SendTextOutcome] = []
+            for id in ids { outcomes.append(await sendTextOutcome(text, to: id)) }
+            return ComposerOutcome(sent: outcomes.count { $0 == .sent }, unconfirmed: outcomes.count { $0 == .unconfirmed }, of: ids.count)
         }
         guard let image = share.image else { return .cancelled }
         return await composeWithFiles("shareShot", [ids], files: [image])

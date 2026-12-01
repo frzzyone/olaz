@@ -73,7 +73,7 @@ final class ZaloMainProcess {
     init(platform: ZaloPlatform) {
         self.platform = platform
         storage = Self.chooseStorage(platform: platform)
-        sqlite = storage == .sqlite ? SQLiteHost(root: platform.userData.appendingPathComponent("sqlite/_production", isDirectory: true)) : nil
+        sqlite = storage == .sqlite ? SQLiteHost(root: Self.sqliteRoot(platform)) : nil
         mainLog.notice("storage backend: \(self.storage.rawValue, privacy: .public)")
         // main `stop()`: the call helper and the fingerprint helper do not outlive the app.
         terminationObserver = NotificationCenter.default.addObserver(
@@ -95,13 +95,20 @@ final class ZaloMainProcess {
 
     private static let storageStoreName = "olaz-storage"
 
-    static func chooseStorage(platform: ZaloPlatform) -> StorageBackend {
-        if let forced = ProcessInfo.processInfo.environment["OLAZ_STORAGE"].flatMap(StorageBackend.init(rawValue:)) { return forced }
+    static func sqliteRoot(_ platform: ZaloPlatform) -> URL {
+        platform.userData.appendingPathComponent("sqlite/_production", isDirectory: true)
+    }
+
+    static func chooseStorage(platform: ZaloPlatform, environment: [String: String] = ProcessInfo.processInfo.environment) -> StorageBackend {
+        if let forced = environment["OLAZ_STORAGE"].flatMap(StorageBackend.init(rawValue:)) { return forced }
         let store = platform.readStore(storageStoreName)
         if let saved = (store["backend"] as? String).flatMap(StorageBackend.init(rawValue:)) { return saved }
+        // The choice is missing. Databases on disk mean it was SQLite and could not be saved or was lost: going by
+        // `database-config` alone (the official client writes it on either backend) would hide that history.
+        let databases = (try? FileManager.default.contentsOfDirectory(atPath: sqliteRoot(platform).path)) ?? []
         // An install that already ran the official client holds its data in IndexedDB; keep it readable.
         let existing = FileManager.default.fileExists(atPath: platform.storeURL("database-config").path)
-        let chosen: StorageBackend = existing ? .indexedDB : .sqlite
+        let chosen: StorageBackend = existing && databases.isEmpty ? .indexedDB : .sqlite
         try? platform.writeStore(storageStoreName, ["backend": chosen.rawValue, "chosenAt": Date().timeIntervalSince1970 * 1000])
         return chosen
     }
@@ -110,9 +117,9 @@ final class ZaloMainProcess {
     /// not migrated between backends): the caller logs the account out so it starts over.
     func switchStorage(_ backend: StorageBackend) {
         try? platform.writeStore(Self.storageStoreName, ["backend": backend.rawValue, "chosenAt": Date().timeIntervalSince1970 * 1000])
-        var store = platform.readStore("database-config")
-        for key in store.keys where key.hasSuffix("adp-st") || key.localizedCaseInsensitiveContains("upgradeRequired") { store.removeValue(forKey: key) }
-        try? platform.writeStore("database-config", store)
+        _ = try? platform.updateStore("database-config") { store in
+            for key in store.keys where key.hasSuffix("adp-st") || key.localizedCaseInsensitiveContains("upgradeRequired") { store.removeValue(forKey: key) }
+        }
     }
 
     /// Query string main appends to pages (`j6F3.qt`, spec §2.4).
@@ -152,35 +159,39 @@ final class ZaloMainProcess {
             BridgeImplementation.install(on: bridge, platform: platform, mainProcess: self)
         }
         let log = EngineLog.shared
-        worker.onConsole = { line in
-            // Same policy as the main window: official log/info lines can carry payloads.
-            let official = line.hasPrefix("[log]") || line.hasPrefix("[info]")
-            if line.contains("do open indexeddb") { return }
-            if !official || line.contains("[adapter]") || line.contains("[chat]") || line.contains("[transfer]") {
-                log.write("sw-console " + String(line.prefix(300)))
-            }
-        }
+        // Same policy as the main window (`ConsoleHandler.diagnostic`).
+        worker.onDiagnostic = { log.write("sw-console " + String($0.prefix(300))) }
         worker.bridge.trace = { key, args in
             guard !key.contains("ZLog"), !key.hasPrefix("$zelectron.store"), !key.hasPrefix("$znode.sqliteHost") else { return }
             log.write("sw-bridge \(key)\(EngineLog.shape(args))")
         }
         worker.bridge.onHandlerError = { key, error in log.write("sw-bridge-error \(key): \(EngineLog.describe(error))") }
         worker.network.onRequestCompleted = { method, url, status in
-            log.write("sw-net \(status) \(method) \(url.host() ?? "")\(url.path())")
+            log.write("sw-net \(status) \(method) \(url.host() ?? "")")
         }
         worker.network.socketTrace = { log.write("sw-" + $0) }
-        worker.onPageEvent = { [weak self, weak worker] event in
-            log.write("sw-page \(event)")
-            if case .finishedLoading = event, let worker {
-                self?.sharedWorker.workerDidFinishLoad()
-                if let key = self?.viewerKey { worker.bridge.send("receive-viewerkey", [key]) }
-            }
-        }
+        observe(worker: worker)
         sharedWorker.trace = { log.write("sw-router " + $0) }
         sharedWorker.registerWorker(worker.bridge)
         workerHost = worker
         worker.load(.sharedWorker, query: pageQuery(alreadyLogin: true))
         startWorkerDevEvalIfEnabled()
+    }
+
+    func observe(worker: OfficialClientHost) {
+        let log = EngineLog.shared
+        worker.onPageEvent = { [weak self, weak worker] event in
+            if case .failed(let error) = event { log.write("sw-page failed: \(EngineLog.describe(error))") } else { log.write("sw-page \(event)") }
+            // Also the reload after a WebContent crash: the page that was migrating is gone.
+            if case .ended = event, let worker {
+                self?.sqlite?.pageEnded(ObjectIdentifier(worker.bridge))
+                self?.sharedWorker.pageEnded(worker.bridge)
+            }
+            if case .finishedLoading = event, let worker {
+                self?.sharedWorker.workerDidFinishLoad()
+                if let key = self?.viewerKey { worker.bridge.send("receive-viewerkey", [key]) }
+            }
+        }
     }
 
     /// Dev aid (same switch as the main eval channel): runs `<data>/dev/worker-eval.js` in the
@@ -211,6 +222,7 @@ final class ZaloMainProcess {
         dbClients.removeAll { $0.bridge == nil || $0.bridge === worker.bridge }
         scripts.removeAll { $0.bridge == nil || $0.bridge === worker.bridge }
         sharedWorker.resetWorker(worker.bridge)
+        sqlite?.pageEnded(ObjectIdentifier(worker.bridge))
         worker.shutdown()
         workerHost = nil
     }
@@ -221,7 +233,7 @@ final class ZaloMainProcess {
     func normalizeDatabaseAdapterState() {
         // SQLite backend: the renderer moves every adapter state to SQLite itself (`isMigrateFullDone` is true).
         guard storage == .indexedDB else { return }
-        var store = platform.readStore("database-config")
+        guard var store = try? platform.loadStore("database-config") else { return }
         var changed = false
         for (key, value) in store {
             if key.hasSuffix("adp-st"), let json = value as? String,
@@ -248,6 +260,13 @@ final class ZaloMainProcess {
     /// Navigation callbacks from the host (did-start-loading / did-finish-load).
     func pageDidStartLoading() {
         host?.bridge.send("unload-zlog")
+    }
+
+    /// What the page was doing for, or had asked of, others will never be answered.
+    func pageDidEnd() {
+        guard let host else { return }
+        sqlite?.pageEnded(ObjectIdentifier(host.bridge))
+        sharedWorker.pageEnded(host.bridge)
     }
 
     func pageDidFinishLoading(_ page: OfficialClientHost.Page) {
@@ -384,6 +403,13 @@ final class ZaloMainProcess {
             if !self.dbClients.contains(where: { $0.bridge === bridge }) { self.dbClients.append(WeakBridge(bridge)) }
             if let session = self.session { bridge.send("db-authenticated", [session]) }
             return nil
+        }
+        // electron-store changes of a page (local-modules.js), applied to the file as it is now: every page keeps its own
+        // copy of a store, and one writing its copy back would drop what another page stored since.
+        bridge.sync("$zelectron.storeUpdate") { args in
+            try platform.updateStore(args.string(0) ?? "config") { store in
+                for case let change as [Any] in (args.count > 1 ? args[1] as? [Any] : nil) ?? [] { ZaloPlatform.apply(change, to: &store) }
+            }
         }
         sharedWorker.install(on: bridge)
         downloads.install(on: bridge)
@@ -555,12 +581,13 @@ struct SafeStorage {
             return try? decrypt(sealed)
         case "set":
             guard let key = args.string(0), !key.contains(".") else { return nil }
-            var store = platform.readStore("zsafe-storage")
-            var values = store["zsskd"] as? [String: Any] ?? [:]
-            if let value = args.string(1) { values[key] = try encrypt(value) } else { values.removeValue(forKey: key) }
-            store["zsskd"] = values
-            store["zsskv"] = "2"
-            try platform.writeStore("zsafe-storage", store)
+            let sealed = try args.string(1).map(encrypt)
+            try platform.updateStore("zsafe-storage") { store in
+                var values = store["zsskd"] as? [String: Any] ?? [:]
+                values[key] = sealed
+                store["zsskd"] = values
+                store["zsskv"] = "2"
+            }
             return nil
         default:
             throw ZaloBridge.BridgeError(message: "zsafestorage: unknown method \(method)")

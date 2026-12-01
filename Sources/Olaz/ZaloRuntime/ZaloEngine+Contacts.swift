@@ -157,7 +157,7 @@ extension ZaloEngine {
         return ContactsState.Friend(
             id: id, name: name, zaloName: json["zaloName"] as? String ?? "",
             avatar: url(json["avatar"]),
-            lastActive: last > 0 ? Date(timeIntervalSince1970: last / 1000) : nil,
+            lastActive: contentDate(last),
             online: json["online"] as? Bool ?? false,
             section: section, sortKey: key
         )
@@ -179,7 +179,7 @@ extension ZaloEngine {
         return ContactsState.FriendRequest(
             id: id, name: json["name"] as? String ?? "", avatar: url(json["avatar"]),
             message: json["message"] as? String ?? "",
-            date: time > 0 ? Date(timeIntervalSince1970: time / 1000) : nil
+            date: contentDate(time)
         )
     }
 

@@ -138,7 +138,7 @@
         default:
           if (/^(on|once)[A-Z]/.test(name)) return subscribe(path, args);
           if (/^remove(Listen|Listener)/.test(name)) return unsubscribe(path, args);
-          log('[bridge:missing]', path, JSON.stringify(encode(args.filter((a) => typeof a !== 'function'))).slice(0, 200));
+          log('[bridge:missing]', path, '(' + args.map((a) => typeof a).join(', ') + ')'); // types only: this line reaches the log on disk
           // Most preload members wrap ipcRenderer.invoke (→ Promise); *Sync members return plain values.
           if (/Sync$/.test(name)) return undefined;
           { const cb = args.find((a) => typeof a === 'function'); if (cb) setTimeout(() => cb(null)); }
@@ -202,7 +202,7 @@
       // same key; it only accepts the message from this window and the Electron file:// origin.
       const data = { zChannelId: '__Z_I2M__', apiKey: channel, key };
       try { window.dispatchEvent(new MessageEvent('message', { data, origin: 'file://', source: window, ports: ports || [] })); }
-      catch (e) { log('[bridge] port message failed', String(e)); }
+      catch (e) { log('[bridge] port message failed', (e && e.name) || 'Error'); }
       const event = Object.assign(ipcEvent(), { ports: ports || [], v2Key: key });
       for (const cb of Array.from(set)) { try { cb(event, ...(args || [])); } catch (e) { setTimeout(() => { throw e; }); } }
       return set.size;

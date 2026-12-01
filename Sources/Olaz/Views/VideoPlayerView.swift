@@ -354,7 +354,7 @@ final class VideoPlayback {
 
     /// "1:05", "12:34", "1:02:03".
     nonisolated static func timeString(_ seconds: Double) -> String {
-        let total = seconds.isFinite ? max(0, Int(seconds.rounded(.down))) : 0
+        let total = max(0, clampedInt(seconds.rounded(.down)))
         let h = total / 3600, m = total % 3600 / 60, s = total % 60
         return h > 0 ? String(format: "%d:%02d:%02d", h, m, s) : String(format: "%d:%02d", m, s)
     }

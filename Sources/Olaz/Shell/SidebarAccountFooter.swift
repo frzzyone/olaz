@@ -6,15 +6,11 @@ struct SidebarAccountFooter: View {
     @State private var hovering = false
 
     /// A phone → PC sync is running (the phone has been pinged, or history is arriving).
-    private var syncing: Bool {
-        switch engine.transfer?.phase {
-        case .waitingForPhone, .transferring: true
-        default: false
-        }
-    }
+    private var syncing: Bool { engine.isSyncing }
 
     private var statusText: String {
         guard syncing else { return "Đã kết nối" }
+        if engine.transfer?.stage == "waitForNetwork" { return "Đang chờ mạng…" }
         if let progress = engine.transfer?.progress { return "Đang đồng bộ… \(Int((progress * 100).rounded()))%" }
         return "Đang đồng bộ…"
     }
@@ -24,8 +20,13 @@ struct SidebarAccountFooter: View {
     var body: some View {
         Menu {
             Button(name) {}.disabled(true)
-            Button("Đồng bộ tin nhắn từ điện thoại…", systemImage: "arrow.triangle.2.circlepath") { engine.startTransfer() }
-                .disabled(!engine.canStartTransfer || engine.transfer != nil)
+            if syncing {
+                Button("Hiện tiến trình đồng bộ", systemImage: "arrow.triangle.2.circlepath") { engine.showTransfer() }
+                Button("Hủy đồng bộ", systemImage: "xmark.circle", role: .destructive) { engine.respondToTransfer(accept: false) }
+            } else {
+                Button("Đồng bộ tin nhắn từ điện thoại…", systemImage: "arrow.triangle.2.circlepath") { engine.startTransfer() }
+                    .disabled(!engine.canStartTransfer || engine.transfer != nil)
+            }
             SettingsLink { Label("Cài đặt…", systemImage: "gearshape") }
             Divider()
             Button("Đăng xuất", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) { engine.logOut() }

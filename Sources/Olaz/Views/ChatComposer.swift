@@ -319,6 +319,7 @@ struct ChatComposer: View {
         }
         let taken = typingStickers.take(ComposerDraft(text: draft, mentions: mentions))
         sendingSuggestion = sticker.id
+        let session = engine.failedDrafts.saved
         draft = ""
         mentions = []
         Task {
@@ -334,7 +335,7 @@ struct ChatComposer: View {
             case .locked(let text), .failed(let text), .unsupported(let text):
                 // The composer for this conversation takes the text back (ChatView `restoreFailedDraft`, also when the view is gone). Silently:
                 // this toast is the one message about this failure.
-                engine.failedDrafts.stash(taken.draft, for: target, silent: true)
+                engine.failedDrafts.stash(taken.draft, for: target, silent: true, from: session)
                 CardActionCenter.shared.show(text, in: target)
             default: break
             }
@@ -576,6 +577,7 @@ struct ComposerTextView: NSViewRepresentable {
     @MainActor final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: ComposerTextView
         var lastFocusTick = 0
+        private var expandingMention = false
         init(_ parent: ComposerTextView) { self.parent = parent }
 
         /// Text set from outside (restored draft) while composing: `base` is what the field held then.
@@ -624,6 +626,8 @@ struct ComposerTextView: NSViewRepresentable {
 
         /// A mention is atomic: any edit touching it replaces/deletes the whole token.
         func textView(_ tv: NSTextView, shouldChangeTextIn range: NSRange, replacementString: String?) -> Bool {
+            // `shouldChangeText` below asks this delegate again for the widened range, which still touches the token.
+            if expandingMention { return true }
             guard let storage = tv.textStorage, storage.length > 0, !tv.hasMarkedText() else { return true }
             var expanded = range
             var touched = false
@@ -636,6 +640,8 @@ struct ComposerTextView: NSViewRepresentable {
             }
             guard touched, expanded.location != NSNotFound else { return true }
             let replacement = NSAttributedString(string: replacementString ?? "", attributes: ComposerTextView.baseAttributes)
+            expandingMention = true
+            defer { expandingMention = false }
             guard tv.shouldChangeText(in: expanded, replacementString: replacement.string) else { return false }
             storage.replaceCharacters(in: expanded, with: replacement)
             tv.didChangeText()

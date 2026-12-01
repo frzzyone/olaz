@@ -29,6 +29,8 @@
   if (location.pathname.split('/').pop() !== 'index.html') return;
 
   const post = (notification) => { try { window.webkit.messageHandlers.zstate.postMessage({ page: 'main', notification }); } catch {} };
+  // What a diagnostic line may say about an error: a code or a name, never its text (the lines are written to disk).
+  const errName = (e) => { const v = String(e && typeof e === 'object' ? (e.error_code ?? e.code ?? e.name) : e); return /^[\w.:-]{1,40}$/.test(v) ? v.replace(/\d{6,}/g, '<id>') : 'error'; };
   const diag = (s) => { try { window.webkit.messageHandlers.zlog.postMessage('[notification] ' + s); } catch {} };
   const safe = (fn, d) => { try { const v = fn(); return v === undefined ? d : v; } catch { return d; } };
 
@@ -234,21 +236,21 @@
     mute(convId, mode) {
       if (!resolve()) return;
       const m = S.mute;
-      Promise.resolve(m.onMute(String(convId), Number(mode))).then(() => publishSoon(), (e) => diag('mute failed: ' + (e && e.message || e)));
+      Promise.resolve(m.onMute(String(convId), Number(mode))).then(() => publishSoon(), (e) => diag('mute failed: ' + errName(e)));
     },
     unmute(convId) {
       if (!resolve()) return;
       const m = S.mute;
       // Official `_unMute`: drop the collapsed "muted" banner state, then un-mute (synced through the server).
       safe(() => S.storage && S.storage.removeCollapseBannerMuted(String(convId)), null);
-      Promise.resolve(m.onUnMute(String(convId))).then(() => publishSoon(), (e) => diag('unmute failed: ' + (e && e.message || e)));
+      Promise.resolve(m.onUnMute(String(convId))).then(() => publishSoon(), (e) => diag('unmute failed: ' + errName(e)));
     },
     // Native user input in the SwiftUI window, forwarded as the DOM event the official activity
     // tracker (ifvisible) listens for, so "user is active in the app" matches the official client.
     activity() { try { document.dispatchEvent(new Event('touchstart')); } catch {} },
   };
 
-  const t = setInterval(() => { try { publish(false); } catch (e) { diag('publish failed: ' + e); } }, 1500);
+  const t = setInterval(() => { try { publish(false); } catch (e) { diag('publish failed: ' + errName(e)); } }, 1500);
   window.addEventListener('beforeunload', () => clearInterval(t));
   post({ kind: 'ready' });
   diag('shim installed');

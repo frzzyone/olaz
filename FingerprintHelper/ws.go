@@ -8,6 +8,7 @@ import (
 	"net"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	http0 "github.com/bogdanfinn/fhttp"
@@ -26,18 +27,27 @@ type wsOpenSpec struct {
 	Protocols []string    `json:"protocols"`
 }
 
-type wsSession struct {
-	id       string
-	conn     *websocket.Conn
-	writeMu  sync.Mutex
-	closed   sync.Once
-	onCancel context.CancelFunc
+const (
+	wsWriteTimeout = 60 * time.Second
+	// Unsent bytes one socket may hold (a single larger message still goes out on its own).
+	maxQueuedBytes = 16 << 20
+)
+
+type wsMessage struct {
+	kind    int
+	payload []byte
 }
 
-var (
-	wsMu       sync.Mutex
-	wsSessions = map[string]*wsSession{}
-)
+// wsSession writes from its own goroutine: a peer that stops reading must not hold up the
+// command loop, which every other request goes through.
+type wsSession struct {
+	conn   *websocket.Conn
+	queue  chan wsMessage
+	queued atomic.Int64
+	failed atomic.Bool // a write failed: WSCLOSED reports 1006
+	done   chan struct{}
+	closed sync.Once
+}
 
 // dialTLSChrome performs the TCP connection and the TLS handshake with Chrome 108's ClientHello.
 func dialTLSChrome(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -74,17 +84,13 @@ func dialTLSChrome(ctx context.Context, network, addr string) (net.Conn, error) 
 	return uconn, nil
 }
 
-func openWebSocket(c *conn, id, jsonSpec string) {
+func openWebSocket(ctx context.Context, release func(), c *conn, id, jsonSpec string) {
+	defer release()
 	spec := wsOpenSpec{}
 	if err := json.Unmarshal([]byte(jsonSpec), &spec); err != nil {
 		_ = c.writeJSONLine("WSERR "+id+" ", map[string]string{"error": "bad json: " + err.Error()})
 		return
 	}
-
-	ctx := registerCancel(id)
-	defer releaseCancel(id)
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
 
 	header := make(http0.Header)
 	var order []string
@@ -107,6 +113,10 @@ func openWebSocket(c *conn, id, jsonSpec string) {
 		EnableCompression: true,
 	}
 	ws, response, err := dialer.DialContext(ctx, spec.URL, header)
+	if err == nil && ctx.Err() != nil { // closed while opening
+		ws.Close()
+		err = ctx.Err()
+	}
 	if err != nil {
 		status := 0
 		if response != nil {
@@ -123,10 +133,19 @@ func openWebSocket(c *conn, id, jsonSpec string) {
 		return
 	}
 
-	session := &wsSession{id: id, conn: ws, onCancel: cancel}
-	wsMu.Lock()
-	wsSessions[id] = session
-	wsMu.Unlock()
+	session := &wsSession{conn: ws, queue: make(chan wsMessage, 1024), done: make(chan struct{})}
+	c.mu.Lock()
+	c.sockets[id] = session
+	c.mu.Unlock()
+	go session.writeLoop()
+	// Covers a CANCEL or WSCLOSE that found no session yet, and the end of the Olaz connection.
+	defer context.AfterFunc(ctx, session.finish)()
+	defer func() {
+		session.finish()
+		c.mu.Lock()
+		delete(c.sockets, id)
+		c.mu.Unlock()
+	}()
 
 	negotiated := ""
 	if response != nil && len(response.Header) > 0 {
@@ -141,10 +160,9 @@ func openWebSocket(c *conn, id, jsonSpec string) {
 		messageType, payload, readErr := ws.ReadMessage()
 		if readErr != nil {
 			code, reason := closeDetails(readErr)
-			session.finish()
-			wsMu.Lock()
-			delete(wsSessions, id)
-			wsMu.Unlock()
+			if session.failed.Load() {
+				code = 1006
+			}
 			_ = c.writeJSONLine("WSCLOSED "+id+" "+strconv.Itoa(code)+" ", map[string]string{"reason": reason})
 			return
 		}
@@ -153,7 +171,6 @@ func openWebSocket(c *conn, id, jsonSpec string) {
 			kind = "text"
 		}
 		if err := c.writeLineAndBytes("WSMSG "+id+" "+kind+" "+strconv.Itoa(len(payload))+"\n", payload); err != nil {
-			session.finish()
 			return
 		}
 	}
@@ -161,14 +178,59 @@ func openWebSocket(c *conn, id, jsonSpec string) {
 
 func (s *wsSession) finish() {
 	s.closed.Do(func() {
+		close(s.done)
 		s.conn.Close()
 	})
 }
 
-func sendWebSocket(id, kind string, payload []byte) {
-	wsMu.Lock()
-	session := wsSessions[id]
-	wsMu.Unlock()
+func (s *wsSession) fail() {
+	s.failed.Store(true)
+	s.finish()
+}
+
+func (s *wsSession) writeLoop() {
+	for {
+		select {
+		case <-s.done:
+			return
+		case message := <-s.queue:
+			if message.kind == websocket.CloseMessage {
+				_ = s.conn.WriteControl(message.kind, message.payload, time.Now().Add(5*time.Second))
+				s.finish() // the read pump's error reports WSCLOSED
+				return
+			}
+			_ = s.conn.SetWriteDeadline(time.Now().Add(wsWriteTimeout))
+			if err := s.conn.WriteMessage(message.kind, message.payload); err != nil {
+				s.fail()
+				return
+			}
+			s.queued.Add(-int64(len(message.payload)))
+		}
+	}
+}
+
+// enqueue never blocks: a peer too far behind loses its socket.
+func (s *wsSession) enqueue(kind int, payload []byte) {
+	size := int64(len(payload))
+	if total := s.queued.Add(size); total > maxQueuedBytes && total != size {
+		s.fail()
+		return
+	}
+	select {
+	case s.queue <- wsMessage{kind, payload}:
+	default:
+		s.fail()
+	}
+}
+
+func (c *conn) socket(id string) *wsSession {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.sockets[id]
+}
+
+func sendWebSocket(c *conn, id, kind string, payload []byte) {
+	session := c.socket(id)
 	if session == nil {
 		return
 	}
@@ -176,28 +238,15 @@ func sendWebSocket(id, kind string, payload []byte) {
 	if kind == "text" {
 		messageType = websocket.TextMessage
 	}
-	session.writeMu.Lock()
-	writeErr := session.conn.WriteMessage(messageType, payload)
-	session.writeMu.Unlock()
-	if writeErr != nil {
-		session.finish()
-	}
+	session.enqueue(messageType, payload)
 }
 
-func closeWebSocket(id string, code int) {
-	wsMu.Lock()
-	session := wsSessions[id]
-	delete(wsSessions, id)
-	wsMu.Unlock()
-	if session == nil {
-		return
+func closeWebSocket(c *conn, id string, code int) {
+	if session := c.socket(id); session != nil {
+		session.enqueue(websocket.CloseMessage, websocket.FormatCloseMessage(code, ""))
+	} else {
+		c.cancel(id) // still opening
 	}
-	message := websocket.FormatCloseMessage(code, "")
-	session.writeMu.Lock()
-	_ = session.conn.WriteControl(websocket.CloseMessage, message, time.Now().Add(5*time.Second))
-	session.writeMu.Unlock()
-	session.finish()
-	session.onCancel() // stops the read pump; WSCLOSED follows from its error
 }
 
 // closeDetails maps a read error to the websocket close code (1006 for anything abnormal).

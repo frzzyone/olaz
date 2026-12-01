@@ -66,6 +66,7 @@ actor MediaLoader {
     private var didStartMaintenance = false
     private let urlCache: URLCache
     private let resolver: DoHResolver
+    private let fingerprintOverride: FingerprintProxy?
     private var dohHosts: [String: Date] = [:]          // host -> when to retry system DNS
     private var systemOK: [String: Date] = [:]          // host -> system DNS treated as good until
     private var probes: [String: Task<Bool, Never>] = [:]
@@ -93,7 +94,8 @@ actor MediaLoader {
     static let stalePartAge: TimeInterval = 600
 
     init(cacheDirectory: URL? = nil, resolver: DoHResolver = DoHResolver(), maxConcurrentDownloads: Int = 6,
-         filesCacheLimit: Int = MediaLoader.defaultFilesCacheLimit) {
+         filesCacheLimit: Int = MediaLoader.defaultFilesCacheLimit, fingerprint: FingerprintProxy? = nil) {
+        fingerprintOverride = fingerprint
         self.filesCacheLimit = filesCacheLimit
         if let cacheDirectory {
             filesDirectory = cacheDirectory.appendingPathComponent("files", isDirectory: true)
@@ -557,6 +559,11 @@ actor MediaLoader {
 
     // MARK: Fingerprint-helper paths (Chromium 108's TLS/HTTP2; URLSession/DoH are the fallback)
 
+    private func fingerprint() async -> FingerprintProxy {
+        if let fingerprintOverride { return fingerprintOverride }
+        return await FingerprintProxy.shared
+    }
+
     /// nil = helper unavailable, caller falls back. A helper *upstream* failure is thrown
     /// (a retry on the other stack would change the fingerprint), except name-resolution
     /// failures, which the DoH machinery may still recover.
@@ -579,20 +586,24 @@ actor MediaLoader {
 
     private func helperHeaders(base: [String: String], url: URL, flavour: RequestFlavour) -> [(String, String)] {
         var ordered: [(String, String)] = Self.sanitizedHeaders(base, for: url).map { ($0.key, $0.value) }
-        let defaults = Self.clientHeaders(flavour)
+        var defaults = Self.clientHeaders(flavour)
+        // Not in `clientHeaders`, which also serves a client that sets its own. Left out, Go's defaults go on the wire;
+        // the helper decodes what this Accept-Encoding asks for.
+        defaults["User-Agent"] = ClientFingerprint.userAgent
+        defaults["accept-encoding"] = ClientFingerprint.acceptEncoding
         let present = Set(ordered.map { $0.0.lowercased() })
         ordered.append(contentsOf: defaults.filter { !present.contains($0.0.lowercased()) }.map { ($0.key, $0.value) })
         return ordered
     }
 
     private func fetchImageViaHelper(_ url: URL) async throws -> Fetched? {
-        guard await FingerprintProxy.shared.ready(seconds: 2) else { return nil }
+        guard await fingerprint().ready(seconds: 2) else { return nil }
         var request = FingerprintProxy.Request(url: url)
         request.headers = helperHeaders(base: [:], url: url, flavour: .image)
         request.timeoutMs = 20_000
         request.maxBytes = 96 << 20
         do {
-            let response = try await FingerprintProxy.shared.perform(request)
+            let response = try await fingerprint().perform(request)
             guard (200..<300).contains(response.head.status) else { throw LoadError.http(response.head.status) }
             let contentType = response.head.headers.first { $0.0.lowercased() == "content-type" }?.1
             store(response.body, for: url, contentType: contentType)
@@ -604,13 +615,13 @@ actor MediaLoader {
     }
 
     private func fetchFileViaHelper(_ url: URL, directory: URL, progress: FileProgress) async throws -> URL? {
-        guard await FingerprintProxy.shared.ready(seconds: 2) else { return nil }
+        guard await fingerprint().ready(seconds: 2) else { return nil }
         var request = FingerprintProxy.Request(url: url)
         request.headers = helperHeaders(base: [:], url: url, flavour: .cors)
         request.maxBytes = Int64(Self.maxFileBytes)
         request.idleMs = Int(Self.fileIdleTimeout * 1000)
         do {
-            let start = try await FingerprintProxy.shared.stream(request)
+            let start = try await fingerprint().stream(request)
             let head: FingerprintProxy.ResponseHead
             let events: AsyncThrowingStream<FingerprintProxy.StreamEvent, Swift.Error>
             switch start {
@@ -636,7 +647,7 @@ actor MediaLoader {
     private func downloadWithHeadersViaHelper(_ url: URL, headers: [String: String], maxBytes: Int,
                                               ttfb: TimeInterval?, progress: (@Sendable (Double) -> Void)?,
                                               redirectsLeft: Int) async throws -> URL? {
-        guard await FingerprintProxy.shared.ready(seconds: 2) else { return nil }
+        guard await fingerprint().ready(seconds: 2) else { return nil }
         var request = FingerprintProxy.Request(url: url)
         request.follow = false // redirects are re-issued here, so per-hop headers stay under our control
         request.headers = helperHeaders(base: headers, url: url, flavour: .cors)
@@ -647,7 +658,7 @@ actor MediaLoader {
         let observer = progress.map { hub.add($0) }
         defer { if let observer { hub.remove(observer) } }
         do {
-            let start = try await FingerprintProxy.shared.stream(request)
+            let start = try await fingerprint().stream(request)
             switch start {
             case .complete(let response):
                 // The helper's no-redirect answer: a 3xx to follow (sensitive headers do not
@@ -689,9 +700,9 @@ actor MediaLoader {
     }
 
     /// Streams a body into a fresh `.part` file; progress and cancellation are honoured.
-    private func streamToPartFile(_ events: AsyncThrowingStream<FingerprintProxy.StreamEvent, Swift.Error>,
-                                  directory: URL, progress: FileProgress?,
-                                  head: FingerprintProxy.ResponseHead) async throws -> URL {
+    func streamToPartFile(_ events: AsyncThrowingStream<FingerprintProxy.StreamEvent, Swift.Error>,
+                          directory: URL, progress: FileProgress?,
+                          head: FingerprintProxy.ResponseHead) async throws -> URL {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let temp = Self.partFile(in: directory)
         guard FileManager.default.createFile(atPath: temp.path, contents: nil) else {
@@ -701,6 +712,7 @@ actor MediaLoader {
         let expected = expectedBytes(head)
         do {
             var received = 0
+            var ended = false
             for try await event in events {
                 switch event {
                 case .chunk(let data):
@@ -708,9 +720,11 @@ actor MediaLoader {
                     received += data.count
                     progress?.report(received: received, total: expected)
                 case .end:
-                    break
+                    ended = true
                 }
             }
+            // A cancelled consumer's stream just stops, without an error.
+            guard ended else { throw URLError(.networkConnectionLost) }
             try handle.close()
             return temp
         } catch {
@@ -936,7 +950,7 @@ actor MediaLoader {
     // MARK: Files (voice, documents, video)
 
     /// Fan-out of download progress to every caller sharing one in-flight file download.
-    private final class FileProgress: @unchecked Sendable {
+    final class FileProgress: @unchecked Sendable {
         private let lock = NSLock()
         private var observers: [UUID: @Sendable (Double) -> Void] = [:]
         private var last = -1.0
@@ -996,6 +1010,7 @@ actor MediaLoader {
                     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                     let temp = try await self.fetchFileToTemp(normalized, directory: directory, redirectsLeft: 3, progress: hub)
                     defer { try? FileManager.default.removeItem(at: temp) }     // no-op once moved
+                    try Task.checkCancellation()
                     if FileManager.default.fileExists(atPath: file.path) { return file }   // lost a race: other copy is complete
                     // Quarantine before the final name appears, so the file is never visible without it.
                     Self.applyQuarantine(to: temp, origin: normalized)

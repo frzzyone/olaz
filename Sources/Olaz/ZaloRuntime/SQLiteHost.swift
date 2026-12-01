@@ -38,6 +38,8 @@ final class SQLiteHost: @unchecked Sendable {
         let db: OpaquePointer
         let queue: DispatchQueue
         var sessional: Bool
+        /// Set on `queue` right before the handle is freed: work queued behind a close must not touch `db`.
+        var closed = false
         init(db: OpaquePointer, name: String, sessional: Bool) {
             self.db = db
             self.sessional = sessional
@@ -48,15 +50,29 @@ final class SQLiteHost: @unchecked Sendable {
     /// JSON payloads (`[Any]`, rows) crossing the database queue; the values are never shared.
     struct Unchecked<T>: @unchecked Sendable { let value: T }
 
-    /// Schema-version handshake in flight for a database: later openers wait for it.
+    /// Schema-version handshake in flight for a database: later openers wait for it. Guarded by `lock`.
     private final class Migration {
-        var waiters: [CheckedContinuation<Void, Never>] = []
+        /// The page (its bridge) that was told to migrate. The handshake ends when that page reports `migrated` or goes
+        /// away (`pageEnded`), never on a timer: a large database takes minutes, and a second migrator would run into it.
+        let owner: ObjectIdentifier?
+        /// Resumed with nil ("look again") when the handshake ends.
+        var waiters: [CheckedContinuation<Int?, Never>] = []
+        init(owner: ObjectIdentifier?) { self.owner = owner }
     }
 
     let root: URL
     private let lock = NSLock()
+    /// Serialise opening and deleting one database's file, each taken before `lock`, never the other way round. Per database:
+    /// a deletion waits for that database's running statement.
+    private var fileLocks: [String: NSLock] = [:]
     private var connections: [String: Connection] = [:]
     private var migrations: [String: Migration] = [:]
+    /// Counts ended handshakes: a schema version read before one ended says nothing about the file now.
+    private var migrationsEnded = 0
+    /// Counts deletions per database: a page that opened an earlier one must open (and migrate) it again.
+    private var deletions: [String: Int] = [:]
+    /// How often each page ended. A reloaded page has the same bridge, so the same owner: an `open` from before is told apart by this.
+    private var epochs: [ObjectIdentifier: Int] = [:]
 
     /// `root`: the directory that holds the database files (`<userData>/sqlite/_production`).
     init(root: URL) {
@@ -84,39 +100,79 @@ final class SQLiteHost: @unchecked Sendable {
     /// has (the official `null` version). `migrate` is true when the file is at another version and this caller must
     /// run the renderer's schema migration (`NEED-SCHEMA-MIGRATION`); it then calls `migrated(_:)`. A second opener
     /// during that time waits and gets `migrate: false`.
-    func open(_ fullname: String, requestedVersion: Int?, sessional: Bool) async throws -> (userVersion: Int, migrate: Bool) {
+    func open(_ fullname: String, requestedVersion: Int?, sessional: Bool, owner: ObjectIdentifier? = nil) async throws -> (userVersion: Int, migrate: Bool) {
         let name = sanitized(fullname)
-        let connection = try connect(name, sessional: sessional)
+        let epoch = owner.map(epoch)
         while true {
-            let pending: Migration? = lock.withLock { migrations[name] }
-            guard let pending else { break }
-            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                lock.withLock { pending.waiters.append(continuation) }
+            let ended = await waitForMigration(name)
+            // After the wait: the connection from before it may have been closed meanwhile.
+            _ = try connect(name, sessional: sessional)
+            let current = try await onQueue(name) { c in try Self.userVersion(c.db) }
+            let requested = max(requestedVersion ?? current, 1)
+            guard current != requested else { return (current, false) }
+            // Another opener may have claimed the migration, or even finished it, while the version was read.
+            let claimed = try lock.withLock {
+                // A page that has ended would never report `migrated`.
+                if let owner, epochs[owner] ?? 0 != epoch { throw ZaloBridge.BridgeError(message: "open: the page has ended") }
+                guard migrations[name] == nil, migrationsEnded == ended else { return false }
+                migrations[name] = Migration(owner: owner)
+                return true
             }
+            if claimed { return (current, true) }
         }
-        let current = try await onQueue(connection) { c in try Self.userVersion(c.db) }
-        var requested = requestedVersion ?? current
-        requested = max(requested, 1)
-        guard current != requested else { return (current, false) }
-        lock.withLock { migrations[name] = Migration() }
-        return (current, true)
     }
 
-    /// The renderer finished (or failed) the schema migration started by `open`.
-    func migrated(_ fullname: String) {
-        let name = sanitized(fullname)
-        let waiters: [CheckedContinuation<Void, Never>] = lock.withLock {
-            let pending = migrations.removeValue(forKey: name)
-            return pending?.waiters ?? []
+    /// Suspends while a handshake for `name` is in flight; returns `migrationsEnded` as seen when none was.
+    private func waitForMigration(_ name: String) async -> Int {
+        while true {
+            let ended: Int? = await withCheckedContinuation { (continuation: CheckedContinuation<Int?, Never>) in
+                let free: Int? = lock.withLock {
+                    guard let pending = migrations[name] else { return migrationsEnded }
+                    pending.waiters.append(continuation)
+                    return nil
+                }
+                if let free { continuation.resume(returning: free) }
+            }
+            if let ended { return ended }
         }
-        waiters.forEach { $0.resume() }
     }
+
+    /// Removes `name`'s handshake and returns its waiters, to resume outside the lock. Call with `lock` held.
+    private func endMigrationLocked(_ name: String) -> [CheckedContinuation<Int?, Never>] {
+        guard let pending = migrations.removeValue(forKey: name) else { return [] }
+        migrationsEnded += 1
+        return pending.waiters
+    }
+
+    /// The renderer finished (or failed) the schema migration started by `open`. With an `owner`, only the page that
+    /// was told to migrate ends it.
+    func migrated(_ fullname: String, owner: ObjectIdentifier? = nil) {
+        let name = sanitized(fullname)
+        let waiters: [CheckedContinuation<Int?, Never>] = lock.withLock {
+            if let owner, let claimed = migrations[name]?.owner, claimed != owner { return [] }
+            return endMigrationLocked(name)
+        }
+        waiters.forEach { $0.resume(returning: nil) }
+    }
+
+    /// The page behind `owner` is gone (navigation, reload after a crash, logout, its window closed): its `migrated`
+    /// will never come, so its handshakes end here and a waiting opener takes them over.
+    func pageEnded(_ owner: ObjectIdentifier) {
+        let waiters: [CheckedContinuation<Int?, Never>] = lock.withLock {
+            epochs[owner, default: 0] += 1
+            return migrations.filter { $0.value.owner == owner }.keys.flatMap { endMigrationLocked($0) }
+        }
+        waiters.forEach { $0.resume(returning: nil) }
+    }
+
+    private func epoch(_ owner: ObjectIdentifier) -> Int { lock.withLock { epochs[owner] ?? 0 } }
 
     func close(_ fullname: String) async {
         let name = sanitized(fullname)
         guard let connection = lock.withLock({ connections.removeValue(forKey: name) }) else { return }
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             connection.queue.async {
+                connection.closed = true
                 sqlite3_close_v2(connection.db)
                 continuation.resume()
             }
@@ -133,13 +189,28 @@ final class SQLiteHost: @unchecked Sendable {
 
     /// Closes and removes the database and its WAL / shm files.
     func delete(_ fullname: String) async {
-        await close(fullname)
+        let name = sanitized(fullname)
         let url = fileURL(fullname)
-        let fm = FileManager.default
-        for suffix in ["", "-shm", "-wal"] {
-            try? fm.removeItem(atPath: url.path + suffix)
+        // Nothing may open the file between the close and the unlink: that connection would keep writing to a file
+        // without a name, lost at the next launch.
+        fileLock(name).withLock {
+            let open = lock.withLock {
+                deletions[name, default: 0] += 1
+                return connections.removeValue(forKey: name)
+            }
+            if let connection = open {
+                connection.queue.sync {
+                    connection.closed = true
+                    sqlite3_close_v2(connection.db)
+                }
+            }
+            for suffix in ["", "-shm", "-wal"] {
+                try? FileManager.default.removeItem(atPath: url.path + suffix)
+            }
         }
     }
+
+    func generation(_ fullname: String) -> Int { lock.withLock { deletions[sanitized(fullname)] ?? 0 } }
 
     /// Official `DAL_UTILITY/GET_PARTITION_KEYS`: `[""]` when `<fullname>.db` exists, else the names of the `.db`
     /// files in every sub-directory of `<root>/<fullname>/`.
@@ -161,10 +232,28 @@ final class SQLiteHost: @unchecked Sendable {
         return keys
     }
 
+    private func fileLock(_ name: String) -> NSLock {
+        lock.withLock {
+            if let existing = fileLocks[name] { return existing }
+            let created = NSLock()
+            fileLocks[name] = created
+            return created
+        }
+    }
+
     private func connect(_ name: String, sessional: Bool) throws -> Connection {
         if let existing = lock.withLock({ connections[name] }) {
             lock.withLock { existing.sessional = existing.sessional || sessional }
             return existing
+        }
+        // One handle at a time creates the file and switches it to WAL: two doing it at once fail with SQLITE_BUSY
+        // (the busy handler is not consulted for that deadlock).
+        let fileLock = fileLock(name)
+        fileLock.lock()
+        defer { fileLock.unlock() }
+        if let raced = lock.withLock({ connections[name] }) {
+            lock.withLock { raced.sessional = raced.sessional || sessional }
+            return raced
         }
         let url = fileURL(name)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -177,7 +266,8 @@ final class SQLiteHost: @unchecked Sendable {
             throw error
         }
         // The official connection: WAL, journal_size_limit, busy_timeout, synchronous NORMAL, cache_spill, analysis_limit…
-        let setup = "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000; PRAGMA journal_size_limit=67108864; PRAGMA temp_store=MEMORY;"
+        // `busy_timeout` first: the other pragmas already take locks (a last connection closing checkpoints the WAL).
+        let setup = "PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA journal_size_limit=67108864; PRAGMA temp_store=MEMORY;"
         if sqlite3_exec(db, setup, nil, nil, nil) != SQLITE_OK {
             let error = Self.error(db, fallback: SQLITE_ERROR)
             sqlite3_close_v2(db)
@@ -189,14 +279,8 @@ final class SQLiteHost: @unchecked Sendable {
             action == SQLITE_ATTACH && name?.pointee != 0 ? SQLITE_DENY : SQLITE_OK
         }, nil)
         let connection = Connection(db: db, name: name, sessional: sessional)
-        return lock.withLock {
-            if let raced = connections[name] {
-                sqlite3_close_v2(db)
-                return raced
-            }
-            connections[name] = connection
-            return connection
-        }
+        lock.withLock { connections[name] = connection }
+        return connection
     }
 
     private func connection(_ fullname: String) throws -> Connection {
@@ -214,8 +298,7 @@ final class SQLiteHost: @unchecked Sendable {
 
     /// `run`: `{lastID, changes}`; a failed UNIQUE constraint still resolves (official behaviour).
     func run(_ fullname: String, _ statement: Statement) async throws -> [String: Any] {
-        let connection = try connection(fullname)
-        return try await onQueue(connection) { c in
+        return try await onQueue(fullname) { c in
             do { try Self.execute(c.db, statement) } catch let error as SQLiteError where error.isUniqueConstraint {}
             return Unchecked(value: ["lastID": sqlite3_last_insert_rowid(c.db), "changes": Int64(sqlite3_changes(c.db))] as [String: Any])
         }.value
@@ -226,9 +309,8 @@ final class SQLiteHost: @unchecked Sendable {
     /// region isolation cannot prove that at the (main-actor → serial-queue) hop, and `sending` alone
     /// no longer suffices for `[[Any]]`.
     func runs(_ fullname: String, query: String, rows: Unchecked<[[Any]]>) async throws {
-        let connection = try connection(fullname)
         let boxed = rows
-        try await onQueue(connection) { c in
+        try await onQueue(fullname) { c in
             try Self.transaction(c.db) {
                 let prepared = try Self.prepare(c.db, query)
                 defer { sqlite3_finalize(prepared) }
@@ -249,8 +331,7 @@ final class SQLiteHost: @unchecked Sendable {
 
     /// `serialize`: a list of `run` / `runs` in one transaction.
     func serialize(_ fullname: String, _ items: [SerializedItem]) async throws {
-        let connection = try connection(fullname)
-        try await onQueue(connection) { c in
+        try await onQueue(fullname) { c in
             try Self.transaction(c.db) {
                 for item in items {
                     switch item {
@@ -272,21 +353,18 @@ final class SQLiteHost: @unchecked Sendable {
     }
 
     func all(_ fullname: String, _ statement: Statement) async throws -> [[String: Any]] {
-        let connection = try connection(fullname)
-        return try await onQueue(connection) { c in Unchecked(value: try Self.rows(c.db, statement)) }.value
+        return try await onQueue(fullname) { c in Unchecked(value: try Self.rows(c.db, statement)) }.value
     }
 
     func get(_ fullname: String, _ statement: Statement) async throws -> [String: Any]? {
-        let connection = try connection(fullname)
-        return try await onQueue(connection) { c in Unchecked(value: try Self.rows(c.db, statement, limit: 1).first) }.value
+        return try await onQueue(fullname) { c in Unchecked(value: try Self.rows(c.db, statement, limit: 1).first) }.value
     }
 
     /// `optimized-all`: every query bound with each of its parameter rows; all rows concatenated.
     /// Params arrive `Unchecked`-boxed (same reason as `runs`).
     func optimizedAll(_ fullname: String, queries: [String], params: Unchecked<[[[Any]]]>) async throws -> [[String: Any]] {
-        let connection = try connection(fullname)
         let boxed = params
-        return try await onQueue(connection) { c in
+        return try await onQueue(fullname) { c in
             var out: [[String: Any]] = []
             let rowsPerQuery = boxed.value
             for (index, query) in queries.enumerated() {
@@ -305,11 +383,18 @@ final class SQLiteHost: @unchecked Sendable {
 
     // MARK: SQLite plumbing (always on the connection's queue)
 
-    private func onQueue<T: Sendable>(_ connection: Connection, _ body: @escaping @Sendable (Connection) throws -> T) async throws -> T {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<T, Error>) in
-            connection.queue.async {
-                do { continuation.resume(returning: try body(connection)) } catch { continuation.resume(throwing: error) }
+    /// Runs `body` on the database's queue. A connection that was closed while the work waited is replaced by a fresh
+    /// one: the statement neither touches the freed handle nor gets lost.
+    private func onQueue<T: Sendable>(_ fullname: String, _ body: @escaping @Sendable (Connection) throws -> T) async throws -> T {
+        while true {
+            let connection = try connection(fullname)
+            let result: T? = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<T?, Error>) in
+                connection.queue.async {
+                    guard !connection.closed else { continuation.resume(returning: nil); return }
+                    do { continuation.resume(returning: try body(connection)) } catch { continuation.resume(throwing: error) }
+                }
             }
+            if let result { return result }
         }
     }
 
@@ -393,7 +478,9 @@ final class SQLiteHost: @unchecked Sendable {
                 switch sqlite3_column_type(prepared, column) {
                 case SQLITE_INTEGER: row[names[i]] = sqlite3_column_int64(prepared, column)
                 case SQLITE_FLOAT: row[names[i]] = sqlite3_column_double(prepared, column)
-                case SQLITE_TEXT: row[names[i]] = String(cString: sqlite3_column_text(prepared, column))
+                case SQLITE_TEXT:
+                    let text = UnsafeBufferPointer(start: sqlite3_column_text(prepared, column), count: Int(sqlite3_column_bytes(prepared, column)))
+                    row[names[i]] = String(decoding: text, as: UTF8.self)
                 case SQLITE_BLOB:
                     let bytes = Int(sqlite3_column_bytes(prepared, column))
                     if bytes > 0, let base = sqlite3_column_blob(prepared, column) { row[names[i]] = Data(bytes: base, count: bytes) }
@@ -429,7 +516,8 @@ final class SQLiteHost: @unchecked Sendable {
                     rc = sqlite3_bind_int64(prepared, position, number.int64Value)
                 }
             case let text as String:
-                rc = sqlite3_bind_text(prepared, position, text, -1, transient)
+                // The byte count, not -1: text is kept past an embedded NUL.
+                rc = sqlite3_bind_text(prepared, position, text, Int32(text.utf8.count), transient)
             case let data as Data:
                 rc = data.withUnsafeBytes { sqlite3_bind_blob(prepared, position, $0.baseAddress, Int32(data.count), transient) }
             default:
@@ -467,18 +555,22 @@ extension SQLiteHost {
     /// the bridge's value conversion (bytes as `{__bytes}`, nil as undefined).
     @MainActor
     func install(on bridge: ZaloBridge) {
+        // A migration belongs to the page behind this bridge (`ZaloMainProcess` reports its end with `pageEnded`).
+        let page = ObjectIdentifier(bridge)
         bridge.async("$znode.sqliteHost.open") { [self] args in
             guard let name = args.string(0) else { throw ZaloBridge.BridgeError(message: "open: missing fullname") }
             let version = (args.count > 1 ? args[1] as? NSNumber : nil)?.intValue
-            let result = try await open(name, requestedVersion: version, sessional: args.bool(2) ?? false)
-            return ["userVersion": result.userVersion, "migrate": result.migrate]
+            let generation = generation(name)      // read first: a deletion during the open must not go unnoticed
+            let result = try await open(name, requestedVersion: version, sessional: args.bool(2) ?? false, owner: page)
+            return ["userVersion": result.userVersion, "migrate": result.migrate, "generation": generation]
         }
         bridge.async("$znode.sqliteHost.migrated") { [self] args in
-            if let name = args.string(0) { migrated(name) }
+            if let name = args.string(0) { migrated(name, owner: page) }
             return nil
         }
         bridge.async("$znode.sqliteHost.exec") { [self] args in
             guard let name = args.string(0), let method = args.string(1) else { throw ZaloBridge.BridgeError(message: "exec: bad arguments") }
+            if let opened = args.int(3), opened != generation(name) { throw ZaloBridge.BridgeError(message: "OLAZ_REOPEN") }
             let statement = args.dict(2) ?? [:]
             switch method {
             case "run":

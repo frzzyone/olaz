@@ -74,7 +74,8 @@ final class TourAnchorRegistry {
     }
 
     func owner(of step: TourStep) -> UUID? { live[step]?.first }
-    func isOnScreen(_ step: TourStep) -> Bool { live[step]?.isEmpty == false }
+    func isOnScreen(_ step: TourStep) -> Bool { count(of: step) > 0 }
+    func count(of step: TourStep) -> Int { live[step]?.count ?? 0 }
 }
 
 extension EnvironmentValues {

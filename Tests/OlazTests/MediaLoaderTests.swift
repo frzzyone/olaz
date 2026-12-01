@@ -332,8 +332,9 @@ import Network
     }
 }
 
-/// Live-network tests; they return early (skip) when no DoH endpoint is reachable.
-@Suite(.serialized) struct DoHIntegrationTests {
+/// Live-network tests (VNG's CDN, Apple, public DoH resolvers): only with `OLAZ_NETWORK_TESTS=1`.
+/// They return early (skip) when no DoH endpoint is reachable.
+@Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["OLAZ_NETWORK_TESTS"] != nil)) struct DoHIntegrationTests {
     /// Large JSON on a *.zadn.vn host whose lookups fail on some system resolvers.
     static let zaloURL = URL(string: "https://res-zalo.zadn.vn/upload/media/2020/3/26/keyword_all_v43_26_03_todo_fix_bug_root_undefined_1585216420130_679327.json")!
 

@@ -93,7 +93,7 @@ final class ZaloEngine {
     /// Who is typing per conversation (display name), cleared after a few seconds.
     internal(set) var typing: [String: String] = [:]
     /// Phone → PC message transfer, nil when none is in progress / offered.
-    internal(set) var transfer: MessageTransferState?
+    internal(set) var transfer: MessageTransferState? { didSet { TransferGuard.update(transfer) } }
     /// Whether a manual phone → PC sync can start now (official `canSync` guards).
     internal(set) var canStartTransfer = false
     /// Official reason the sync can't start (e.g. `WORKER_NOT_READY`), nil when it can.
@@ -243,22 +243,16 @@ final class ZaloEngine {
         let log = EngineLog.shared
         MediaDiagnostics.setSink { line in Task { @MainActor in EngineLog.shared.write(line) } }
         log.write("engine start — Zalo \(install.version), session cookie: \(mainProcess.hasSession)")
-        host.onConsole = { [weak self] line in
-            self?.log(line)
-            // Official `log`/`info` lines can carry message payloads: only warnings, errors and
-            // Olaz's own adapter diagnostics reach the on-disk log, truncated.
-            let official = line.hasPrefix("[log]") || line.hasPrefix("[info]")
-            if !official || line.contains("[adapter]") || line.contains("[chat]") || line.contains("[transfer]") {
-                log.write("console " + String(line.prefix(300)))
-            }
-        }
+        // In full for Settings ▸ Engine (memory only); on disk only what `ConsoleHandler.diagnostic` lets through.
+        host.onConsole = { [weak self] line in self?.log(line) }
+        host.onDiagnostic = { log.write("console " + String($0.prefix(300))) }
         host.bridge.trace = { key, args in
             guard !key.contains("ZLog"), !key.hasPrefix("$zelectron.store"), !key.hasPrefix("$znode.sqliteHost") else { return }
             log.write("bridge \(key)\(EngineLog.shape(args))")
         }
         host.bridge.onHandlerError = { key, error in log.write("bridge-error \(key): \(EngineLog.describe(error))") }
         host.network.onRequestCompleted = { method, url, status in
-            log.write("net \(status) \(method) \(url.host() ?? "")\(url.path())")
+            log.write("net \(status) \(method) \(url.host() ?? "")")
         }
         host.network.socketTrace = { log.write($0) }
         host.network.responseObserver = { [weak self] url, status, body in
@@ -294,22 +288,60 @@ final class ZaloEngine {
     func logOut() {
         ZaloMainProcess.clearCookies()
         mainProcess?.resetAccountState()
-        profile = nil
-        conversations = []
-        conversationIndex = [:]
-        resetConversationActions()
+        resetAccountState()
+        refreshQR()
+    }
+
+    /// Sign-out, from this app or by the server: nothing of the account may show up in, or act for, the next one.
+    private func resetAccountState() {
+        forgetAccount()
+        CardActionCenter.shared.reset()
+        resetCardState()
         resetCloud()
         resetPolls()
         resetStickers()
+        NativeNotifier.shared.resetForLogout()
+    }
+
+    /// The engine's own part of a sign-out: every per-account value back to what a fresh engine holds. What describes
+    /// the device stays: the runtime phase and version, the log, why the session ended, the macOS notification
+    /// permission, the native call helper.
+    func forgetAccount() {
+        profile = nil
+        conversations = []
+        conversationIndex = [:]
+        selfConversationId = nil
+        navigationRequest = nil
+        conversationExtras = ConversationExtras()
+        openConversationId = nil
+        messages = [:]
+        hasMoreHistory = [:]
+        historyTicks = [:]
+        typing = [:]
+        failedDrafts = FailedDraftStore()   // unsent text of the previous account must not show up in the next one
+        transfer = nil
+        canStartTransfer = false
+        transferStartBlockedReason = nil
+        contacts = ContactsState()
+        var notifications = NotificationSettingsState()   // mutes and the official settings are the account's
+        notifications.authorization = notificationSettings.authorization
+        notificationSettings = notifications
+        var calls = CallState()
+        calls.helperProblem = call.helperProblem
+        calls.nativeRunning = call.nativeRunning
+        calls.nativePID = call.nativePID
+        calls.nativeState = call.nativeState
+        call = calls
+        cloud = CloudState()
+        polls = PollStore()
+        resetConversationActions()
         resetComposer()
         resetMessageActions()
-        failedDrafts = FailedDraftStore()   // unsent text of the previous account must not show up in the next one
-        refreshQR()
     }
 
     // MARK: Events from the runtime
 
-    private func handle(_ event: ZaloMainProcess.Event) {
+    func handle(_ event: ZaloMainProcess.Event) {
         EngineLog.shared.write("main-process \(event)")
         switch event {
         case .loginSucceeded:
@@ -317,27 +349,31 @@ final class ZaloEngine {
             signOutNotice = nil
             phase = .signingIn
         case .loggedOut:
-            profile = nil
-            CardActionCenter.shared.reset()
-            resetCardState()
-            resetConversationActions()
-            resetCloud()
-            resetPolls()
-            resetStickers()
-            resetComposer()
-            resetMessageActions()
-            failedDrafts = FailedDraftStore()
+            // `ZaloMainProcess.backToLogin` already reset its own account state and loads the login page.
+            resetAccountState()
             phase = .login(LoginState())
         case .badge:
             break
         }
     }
 
+    func adopt(host: OfficialClientHost, mainProcess: ZaloMainProcess) {
+        self.host = host
+        self.mainProcess = mainProcess
+        host.onPageEvent = { [weak self] event in self?.handle(event) }
+    }
+
     private func handle(_ event: OfficialClientHost.PageEvent) {
-        EngineLog.shared.write("page \(event)")
+        switch event {
+        case .failed(let error): EngineLog.shared.write("page failed: \(EngineLog.describe(error))") // its description holds the URL
+        default: EngineLog.shared.write("page \(event)")
+        }
         switch event {
         case .startedLoading:
             mainProcess?.pageDidStartLoading()
+        case .ended:
+            mainProcess?.pageDidEnd()
+            transfer = nil      // the page that drove it is gone; the next one posts its own
             // The page that asked is gone: its confirms can no longer be answered.
             dropComposerConfirms()
         case .finishedLoading(let page):
@@ -352,8 +388,10 @@ final class ZaloEngine {
         }
     }
 
-    private func handle(state: [String: Any]) {
+    func handle(state: [String: Any]) {
         EngineLog.shared.write("state page=\(state["page"] ?? "-") event=\(state["event"] ?? "-") keys=\(state.keys.sorted())")
+        // After a sign-out the account's page lives on until the login page commits: nothing of it may come back.
+        if state["page"] as? String == "main", case .login = phase { return }
         switch state["page"] as? String {
         case "login":
             guard case .login(var login) = phase else { return }
@@ -434,7 +472,7 @@ final class ZaloEngine {
         guard status == 200, let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else { return }
         let data = json["data"] as? [String: Any] ?? json
         let code = (json["error_code"] as? NSNumber)?.intValue ?? 0
-        EngineLog.shared.write("qr-poll \(url.path()) error_code=\(code) data.keys=\(data.keys.sorted())")
+        EngineLog.shared.write("qr-poll error_code=\(code) data.keys=\(data.keys.sorted())")
         // -20 is not an error: the first scan succeeded, but this account logs in with a second QR (device linking,
         // "multi layer QR login mode"). The official poller turns `data` into QR2 via `genSecondQR` and keeps waiting
         // for a scan; the page adapter forwards it as `event: "qr2"`. Its `error_message` ("Vui lòng thử lại QR mới.")

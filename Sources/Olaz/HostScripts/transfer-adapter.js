@@ -29,7 +29,8 @@
 //   stage:                 'modal' | 'suggestion'                       (phase offer)
 //                          'openMobile' | 'confirmMobile' | 'waitForBackup' (phase waitingForPhone)
 //                          'conversationList' | 'messages' | 'otherMessages' | 'downloading' | 'decrypting'
-//                          | 'restoring'                                 (phase transferring)
+//                          | 'restoring' | 'waitForNetwork'               (phase transferring)
+//   minimized:             bool         the user hid the card; the sync goes on and stays controllable
 //   stageIndex/stageCount: number|null  position of the current transfer stage (v2: 1..3)
 //   progress:              number|null  0...1 overall estimate (stage index + stage progress); null = indeterminate
 //   stageProgress:         number|null  0...1 official progress of the current stage; null = indeterminate
@@ -51,6 +52,7 @@
 //                          offer: accept -> same call as the official "Dong bo ngay"; decline -> "De sau".
 //                          failed: accept -> retry (official error popup), decline -> dismiss.
 //                          waitingForPhone/transferring: decline -> cancel the running sync.
+//   show()                 brings a hidden card back.
 //   dismiss(expectedPhase?: String)  offer -> decline; waiting/transferring -> hide (sync continues in background);
 //                          finished/failed -> clear the official UI state.
 //   start()                manual start (Settings > "Dong bo tin nhan" in official Zalo PC): v2
@@ -78,6 +80,7 @@
   // Background syncs the official UI runs on its own; they never get our overlay.
   const SILENT_SOURCES = new Set(['AUTO_REQUEST_SYNC', 'OVERFLOW', 'LONG_INACTIVE', 'SEARCH', 'E2EE_MISSING_MESSAGE', 'SYNC_ON_DEMAND']);
   const FINISHED_HOLD_MS = 20000;
+  const LAUNCH_TIMEOUT_MS = 15000;
 
   // ---- sync-v2: PC user id -> global noised id, for users without a mini profile ------------------
   // Sync-v2's `GET_GLOBAL_NOISED_IDS` task (main renderer) maps a 1-1 conversation's user id to the
@@ -122,7 +125,7 @@
     return out;
   };
 
-  const sess = { visible: false, minimized: false, held: null, heldTimer: null, confirmed: false };
+  const sess = { visible: false, minimized: false, held: null, heldTimer: null, confirmed: false, launch: 0, launchTimer: null, launching: false };
   let enums = null;
   let missingEnums = null;
   let ctl = null, ui2 = null, ui1 = null, m2 = null, m1 = null;
@@ -179,7 +182,7 @@
     phase, stage, stageIndex: null, stageCount: null, progress: null, stageProgress: null,
     syncedConversations: 0, totalConversations: null, receivedMessages: null, message: null,
     officialTitle: null, officialDescription: null, officialSuggestion: null,
-    errorCode: null, errorName: null, source: null, canRetry: false,
+    errorCode: null, errorName: null, source: null, canRetry: false, minimized: false,
   }, extra || {});
   const failedState = (code) => base('failed', null, {
     errorCode: typeof code === 'number' ? code : null, errorName: nameOf(enums.error, code), source: currentSource(), canRetry: true,
@@ -202,8 +205,8 @@
     if (out && (out.phase === 'waitingForPhone' || out.phase === 'transferring')) {
       if (SILENT_SOURCES.has(out.source || '')) return null;
       sess.visible = true;
-      if (sess.minimized) return null;
-    } else if (!out && !running) {
+      out.minimized = sess.minimized;
+    } else if (!out && !running && !sess.launching) {
       sess.visible = false;
       sess.minimized = false;
     }
@@ -223,6 +226,10 @@
     const n = safe(() => syncClient.syncOtherMessageClient.report.stats.inserted, null);
     return typeof n === 'number' && isFinite(n) && n > 0 ? n : null;
   };
+
+  // The official machine resumes by itself when the network is back; only one that gave up is a failure.
+  const isRunning = () => !!safe(() => syncModule().isSyncRunning(), false);
+  const waitForNetwork = (source) => (isRunning() ? base('transferring', 'waitForNetwork', { source }) : failedState(1106 /* NO_NETWORK */));
 
   const computeV2 = () => {
     const st = ui2.state || {};
@@ -248,7 +255,7 @@
       case 'SyncSuccess':
         return sess.visible ? base('finished', null, { progress: 1, stageProgress: 1, source }) : null;
       case 'WaitForNetwork':
-        return sess.visible ? failedState(1106 /* NO_NETWORK */) : null;
+        return sess.visible ? waitForNetwork(source) : null;
       case 'Error':
         return sess.visible ? failedState(st.error) : null;
       default:
@@ -272,7 +279,7 @@
       case 'DecryptingBackup': return stage('decrypting', 2);
       case 'SyncInProgress': return stage('restoring', 3);
       case 'SyncSuccess': return sess.visible ? base('finished', null, { progress: 1, syncedConversations: synced }) : null;
-      case 'WaitForNetwork': return sess.visible ? failedState(1106) : null;
+      case 'WaitForNetwork': return sess.visible ? waitForNetwork(null) : null;
       case 'Error': return sess.visible ? failedState(st.error) : null;
       default: return null;
     }
@@ -282,18 +289,22 @@
   // Manual start availability: exactly the guards of the official Settings card
   // (Cai dat > Sao luu & dong bo > "Dong bo tin nhan"): feature on for SETTING, no data migration,
   // no sync running, module.canSync(SETTING) === OK (also covers WORKER_NOT_READY / mobile unsupported).
+  // Kept once found: a scan of the DI container costs tens of ms and this runs on every tick.
+  let procManager = null, procScanAt = -Infinity;
+  const processManager = () => {
+    if (procManager || Date.now() - procScanAt < 30000) return procManager;
+    procScanAt = Date.now();
+    for (const r of safe(() => window.__zaloDI(window.__zaloRequire), [])) {
+      const i = r && r.instance;
+      if (i && typeof i === 'object' && typeof i.getActiveProcesses === 'function') { procManager = i; break; }
+    }
+    return procManager;
+  };
   const availability = () => {
     const okCode = enums.canSync ? enums.canSync.OK : 0;
     const why = (code) => (enums.canSync && enums.canSync[code]) || ('CODE_' + code);
-    const regs = window.__zaloDI(window.__zaloRequire);
-    let migrating = false;
-    for (const r of regs) {
-      const i = r.instance;
-      if (i && typeof i === 'object' && typeof i.getActiveProcesses === 'function') {
-        migrating = !!safe(() => i.getActiveProcesses().some((p) => p.kind === 'db-migrate'), false);
-        break;
-      }
-    }
+    const manager = processManager();
+    const migrating = !!(manager && safe(() => manager.getActiveProcesses().some((p) => p.kind === 'db-migrate'), false));
     if (migrating) return { canStart: false, reason: 'DB_MIGRATING' };
     if (v2()) {
       if (!safe(() => m2.isFeatureEnabledBySyncSource(SOURCE_SETTING), false)) return { canStart: false, reason: 'DISABLED' };
@@ -320,7 +331,7 @@
     if (!ctl || !enums) return;
     publishAvailability();
     let s = null;
-    try { s = compute(); } catch (e) { diag('compute failed: ' + (e && e.message)); return; }
+    try { s = compute(); } catch { diag('compute failed'); return; }
     // A held result is only shown after the user saw the flow; guard against stale holds.
     const key = JSON.stringify(s);
     if (key === lastKey) return;
@@ -339,7 +350,7 @@
     }
     schedule();
   };
-  const resetSession = () => { clearTimeout(sess.heldTimer); sess.held = null; sess.visible = false; sess.minimized = false; sess.confirmed = false; };
+  const resetSession = () => { clearTimeout(sess.heldTimer); clearTimeout(sess.launchTimer); sess.launch++; sess.launching = false; sess.held = null; sess.visible = false; sess.minimized = false; sess.confirmed = false; };
 
   // ---- hooks -----------------------------------------------------------------------------------
   const wrap = (obj, name) => {
@@ -349,6 +360,8 @@
     wrapped.__olaz = true;
     obj[name] = wrapped;
   };
+  // The official client reported how the run ended: the check after the launch has nothing left to find.
+  const settled = () => { clearTimeout(sess.launchTimer); sess.launching = false; };
   const errorCodeOf = (ev) => safe(() => (typeof ev.getErrorCode === 'function' ? ev.getErrorCode() : ev.errorCode), undefined);
   const listen = (mod, version) => {
     if (!mod || typeof mod.addEventListener !== 'function' || mod.__olazTransfer) return;
@@ -357,15 +370,19 @@
     mod.addEventListener(E.ON_START, () => {
       // A new sync run: drop any previous result.
       clearTimeout(sess.heldTimer); sess.held = null; sess.confirmed = false; sess.minimized = false;
+      // What the user saw of an earlier run says nothing about this one; the official client also starts syncs by itself.
+      if (!sess.launching) sess.visible = false;
       schedule();
     });
     if (E.ON_SYNCING) mod.addEventListener(E.ON_SYNCING, () => { sess.confirmed = true; schedule(); });
     mod.addEventListener(E.ON_SUCCESS, () => {
+      settled();
       if (!sess.visible) { schedule(); return; }
       hold(base('finished', null, { progress: 1, stageProgress: 1, source: version === 2 ? currentSource() : null }));
     });
     mod.addEventListener(E.ON_FAILED, (ev) => {
       const code = errorCodeOf(ev);
+      settled();
       if (code === CODE_USER_CANCELLED) { resetSession(); schedule(); return; }  // user cancelled: nothing to show
       if (!sess.visible) { schedule(); return; }                                    // silent background failure
       hold(failedState(code));
@@ -397,7 +414,24 @@
   };
 
   // ---- Swift -> JS -----------------------------------------------------------------------------
-  const run = (label, fn) => { try { return fn(); } catch (e) { diag(label + ' failed: ' + (e && e.message)); } };
+  // (Official error texts may hold anything: only the step is logged.)
+  const run = (label, fn) => { try { return fn(); } catch { diag(label + ' failed'); } };
+  // Starts a sync the user asked for. It always ends in something the user sees: progress, a result, or a failure.
+  const launch = (label, fn) => {
+    resetSession();
+    sess.visible = true;
+    sess.launching = true;   // it may take a moment before anything runs or shows
+    const id = sess.launch;
+    const failed = () => {
+      diag(label + ' failed');
+      // Not a cancelled or later run, and not over a result the official client already reported.
+      if (sess.launch === id && !sess.held && !isRunning()) { sess.visible = true; hold(failedState(null)); }
+    };
+    sess.launchTimer = setTimeout(() => { sess.launching = false; if (!safe(compute, null)) failed(); }, LAUNCH_TIMEOUT_MS);
+    let result;
+    try { result = fn(); } catch { failed(); return; }
+    if (result && typeof result.then === 'function') result.then(undefined, failed);
+  };
   const v2 = () => !!safe(() => ctl.isSyncV2Enabled(), true) && !!m2;
   const syncModule = () => (v2() ? m2 : m1);
 
@@ -443,18 +477,22 @@
           if (!accept) { decline(s); break; }
           if (s.stage === 'suggestion') {
             // The suggestion popup (popupVisible) only exists for the first-login suggestion.
-            if (v2()) run('sync', () => m2.sync(SRC.FIRST_TIME_LOGIN));
-            else run('sync', () => m1.sync());
+            launch('sync', () => (v2() ? m2.sync(SRC.FIRST_TIME_LOGIN) : m1.sync()));
           } else {
             // Same two calls as the official modal's "Dong bo ngay" button (PC build).
             run('hideTransferMessagesModal', () => ctl.hideTransferMessagesModal());
-            run('callTransferMessages', () => ctl.callTransferMessages(TRANSFER_MODAL_SOURCE));
+            launch('callTransferMessages', () => ctl.callTransferMessages(TRANSFER_MODAL_SOURCE));
           }
           break;
         case 'failed':
           if (accept) {
-            resetSession();
-            run('retry', () => (v2() ? m2.sync(SRC.RETRY_ON_FAILED_POPUP) : (m1.retry ? m1.retry() : m1.sync())));
+            // The official client may have gone on since the card was drawn: never a second sync beside it.
+            if (isRunning()) {
+              // One it started by itself is not the user's: the card stays until that is over.
+              if (!SILENT_SOURCES.has(currentSource() || '')) { resetSession(); sess.visible = true; }
+              break;
+            }
+            launch('retry', () => (v2() ? m2.sync(SRC.RETRY_ON_FAILED_POPUP) : (m1.retry ? m1.retry() : m1.sync())));
           } else { this.dismiss(); }
           break;
         case 'waitingForPhone':
@@ -491,28 +529,27 @@
       if (!ctl) return 'not-installed';
       const a = safe(availability, { canStart: false, reason: 'ERROR' });
       if (!a.canStart) { diag('start refused: ' + a.reason); lastAvail = null; schedule(); return 'refused:' + a.reason; }
-      resetSession();
-      sess.visible = true;   // a manual run is user-facing: never filtered out as a silent background sync
-      run('start', () => (v2() ? m2.sync(SOURCE_SETTING) : m1.sync(enums.src1.SETTING)));
+      launch('start', () => (v2() ? m2.sync(SOURCE_SETTING) : m1.sync(enums.src1.SETTING)));
       schedule();
       return 'started';
     },
+    show() { sess.minimized = false; schedule(); },
     availability() { return safe(availability, null); },
     state() { return safe(compute, null); },
   };
 
   // The renderer boots asynchronously; wait for the DI container + services.
+  // An attempt scans the whole container, so it gets rarer, but a late start is still found.
   let tries = 0;
   const boot = () => {
     if (!window.__zaloRequire || !window.__zaloDI || !window.__zaloEachExport) return false;
     return safe(install, false) === true;
   };
-  const t = setInterval(() => {
+  const attempt = () => {
     tries++;
-    if (boot()) { clearInterval(t); return; }
-    if (tries > 600) {
-      clearInterval(t);
-      diag('gave up installing after ' + tries + ' attempts' + (missingEnums ? ' (missing enums: ' + missingEnums + ')' : ' (services not found)'));
-    }
-  }, 500);
+    if (boot()) return;
+    if (tries === 120) diag('not installed after ' + tries + ' attempts' + (missingEnums ? ' (missing enums: ' + missingEnums + ')' : ' (services not found)'));
+    setTimeout(attempt, tries < 60 ? 500 : tries < 120 ? 2000 : 10000);
+  };
+  setTimeout(attempt, 500);
 })();

@@ -45,7 +45,8 @@
   const has = (o, ...keys) => keys.every((k) => { try { return typeof o[k] === 'function'; } catch { return false; } });
   // The host answers unknown preload globals with catch-all placeholders that pass any shape test; real modules don't.
   const real = (o) => { try { return !!o && o.__olaz_not_a_member__ === undefined; } catch { return false; } };
-  const scrub = (e) => String((e && (e.error_code || e.code || e.message)) || e).replace(/\d{6,}/g, '<id>').slice(0, 80);
+  // What a diagnostic line may say about an error: a code or a name, never its text (the lines are written to disk).
+  const scrub = (e) => { const v = String(e && typeof e === 'object' ? (e.error_code ?? e.code ?? e.name) : e); return /^[\w.:-]{1,40}$/.test(v) ? v.replace(/\d{6,}/g, '<id>') : 'error'; };
 
   const TEXT = {
     notReady: 'Ứng dụng chưa sẵn sàng, hãy thử lại sau giây lát.',

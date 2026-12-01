@@ -38,6 +38,8 @@
     if (window.__zaloContactsTestName && typeof window.__zaloContactsTestSink === 'function') { window.__zaloContactsTestSink(contacts); return; }
     try { window.webkit.messageHandlers.zstate.postMessage({ page: 'main', contacts }); } catch {}
   };
+  // What a diagnostic line may say about an error: a code or a name, never its text (the lines are written to disk).
+  const errName = (e) => { const v = String(e && typeof e === 'object' ? (e.error_code ?? e.code ?? e.name) : e); return /^[\w.:-]{1,40}$/.test(v) ? v.replace(/\d{6,}/g, '<id>') : 'error'; };
   const diag = (s) => { try { window.webkit.messageHandlers.zlog.postMessage('[contacts] ' + s); } catch {} };
   const safe = (fn, d) => { try { const v = fn(); return v === undefined ? d : v; } catch { return d; } };
   const str = (v) => (typeof v === 'string' ? v : '');
@@ -67,7 +69,7 @@
       if (io) {
         Promise.all([io.getFriendManagerModule(), io.getGroupManagerModule()]).then(([f, g]) => {
           S.friends = f.default || f; S.groups = g.default || g; kick();
-        }).catch((e) => { io = null; diag('friend/group modules: ' + e); });
+        }).catch((e) => { io = null; diag('friend/group modules: ' + errName(e)); });
       }
     }
     window.__zaloEachExport(req, (ex) => {
@@ -175,7 +177,7 @@
         const s = await S.reco.getRequestedFriends();
         sent = mapSent(s);
         lastFull = Date.now();
-      } catch (e) { diag('refresh requests failed: ' + errText(e)); }
+      } catch (e) { diag('refresh requests failed: ' + errName(e)); }
       finally { refreshing = null; post({ loading: { requests: false } }); publish(); }
     })();
     return refreshing;
@@ -192,7 +194,7 @@
   };
   const publish = () => {
     if (!resolve()) return;
-    const step = (name, fn) => { try { fn(); } catch (e) { diag('publish ' + name + ' failed: ' + e); } };
+    const step = (name, fn) => { try { fn(); } catch (e) { diag('publish ' + name + ' failed: ' + errName(e)); } };
     step('friends', () => emit('friends', mapFriends()));
     step('groups', () => emit('groups', mapGroups()));
     step('received', () => { const received = receivedNow(); if (received) { emit('received', received); emit('pendingRequestCount', received.length); } });
@@ -203,7 +205,7 @@
     if (started || !resolve()) return;
     started = true;
     refreshRequests(false);
-    setInterval(() => { try { publish(); } catch (e) { diag('publish failed: ' + e); } }, 3000);
+    setInterval(() => { try { publish(); } catch (e) { diag('publish failed: ' + errName(e)); } }, 3000);
     // Safety net behind the realtime friend-request events: a full server refresh every 3 minutes.
     setInterval(() => { refreshRequests(true); }, 180000);
     publish();
@@ -286,7 +288,7 @@
     if (!resolve()) { const text = 'Chưa sẵn sàng, vui lòng thử lại.'; notice(false, text); return { ok: false, text }; }
     let result;
     try { await fn(); notice(true, okText); result = { ok: true, text: okText }; if (after) after(); }
-    catch (e) { diag('action failed: ' + (e && (e.error_code || e.code) || e)); const text = errText(e) || failText; notice(false, text); result = { ok: false, text }; }
+    catch (e) { diag('action failed: ' + errName(e)); const text = errName(e) || failText; notice(false, text); result = { ok: false, text }; }
     // Re-read both lists from the server so the screen matches the account.
     lastFull = 0; refreshRequests(true);   // not awaited: the caller gets its result now
     return result;

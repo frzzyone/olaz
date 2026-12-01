@@ -7,7 +7,7 @@ import JavaScriptCore
 /// exact service calls, the libvips config pin, my contact card payload and the toast / confirm hand-over to Swift.
 @MainActor
 struct ComposerScriptTests {
-    private func harness() -> ScriptHarness {
+    private func harness(before: String = "") -> ScriptHarness {
         let h = ScriptHarness(prelude: """
         var posted = [], calls = [], shown = [], opened = [], locked = {};
         window.webkit = { messageHandlers: { zstate: { postMessage: function (m) { posted.push(m.compose); } }, zlog: { postMessage: function () {} } } };
@@ -73,6 +73,7 @@ struct ComposerScriptTests {
           { a: { get: function (k, g) { var COMMUNITY = 0; return g.community ? 'STE_COMMUNITY_ADMIN_CREATE_TOPIC' : k; } } }
         ];
         window.__zaloEachExport = function (req, visit) { exportsList.forEach(visit); };
+        \(before)
         """)
         h.load("composer-adapter.js")
         return h
@@ -141,6 +142,50 @@ struct ComposerScriptTests {
         #expect(json(h, "cfg.image_resizer.enable_libvips_macos") == "0")
         h.ctx.evaluateScript("cfg.image_resizer = { enable_libvips_macos: 1, other: 2 }")
         #expect(json(h, "[cfg.image_resizer.enable_libvips_macos, cfg.image_resizer.other]") == "[0,2]")
+    }
+
+    /// A group whose "only admins may send" setting cannot be read: nothing is sent, and the text says why.
+    @Test(arguments: ["window.__zaloDI = function () { return []; };", "window.__zaloDI = function () { return [{ instance: { verifySetting: function () { throw 1; } } }]; };"])
+    func groupSendsAreRefusedWhileTheLockIsUnknown(_ breakage: String) {
+        let unknown = "Không thể kiểm tra quyền gửi tin nhắn trong nhóm. Hãy thử lại sau giây lát."
+        let h = harness(before: breakage + """
+        var document = { body: { appendChild: function () {} }, createElement: function () {
+          var on = {}; return { style: {}, files: [{ name: 'a.jpg', type: 'image/jpeg' }], remove: function () {}, addEventListener: function (e, f) { on[e] = f; }, click: function () { on.change(); } }; } };
+        ['_uploadImg', '_uploadDragPhoto', 'sendPhotoMessage', '_uploadFile'].forEach(function (k) { cc[k] = function () { calls.push([k]); return Promise.resolve(); }; });
+        """)
+        for call in ["sendMedia('g42')", "sendFiles('g42')", "sendShot('g42', false)", "sendMyCard('g42', false)"] {
+            _ = run(h, "window.__zaloCompose.\(call)")
+            #expect(json(h, "[__results.r.status, __results.r.text]") == "[\"error\",\"\(unknown)\"]", "\(call)")
+        }
+        _ = run(h, "window.__zaloCompose.shareShot(['g42'])")
+        #expect(json(h, "__results.r.status") == "\"error\"" && json(h, "posted[posted.length - 1].text") == "\"\(unknown)\"")
+        #expect(json(h, "calls") == "[]")
+        // A person has no such setting.
+        _ = run(h, "window.__zaloCompose.sendFiles('2')")
+        #expect(json(h, "calls") == "[[\"_uploadFile\"]]" && h.failures.isEmpty)
+    }
+
+    /// An official upload that never answers: the caller gets an answer, and the action no longer claims the page's toasts. Nothing is retried.
+    @Test func aStuckUploadAnswersAndLetsGoOfTheToasts() {
+        let h = harness(before: """
+        var document = { body: { appendChild: function () {} }, createElement: function () {
+          var on = {}; return { style: {}, files: [{ name: 'a.jpg', type: 'image/jpeg' }], remove: function () {}, addEventListener: function (e, f) { on[e] = f; }, click: function () { on.change(); } }; } };
+        var finish; cc._uploadImg = function () { calls.push(['img']); return new Promise(function (r) { finish = r; }); };
+        cc._uploadFile = function () { calls.push(['file']); };
+        """)
+        _ = run(h, "window.__zaloCompose.sendMedia('2')")
+        h.pump(steps: 118, step: 1000)
+        #expect(json(h, "__results.r === undefined") == "true")
+        h.pump(steps: 4, step: 1000)
+        #expect(json(h, "__results.r.status") == "\"pending\"")
+        h.pump(steps: 4, step: 1000)
+        h.ctx.evaluateScript("toastObj._createDom('Khác')")
+        #expect(json(h, "posted") == "[]" && json(h, "shown") == "[\"Khác\"]")
+        h.ctx.evaluateScript("finish()")
+        h.pump(steps: 4, step: 1000)
+        #expect(json(h, "calls") == "[[\"img\"]]" && h.failures.isEmpty)
+        _ = run(h, "window.__zaloCompose.sendFiles('3')")
+        #expect(json(h, "__results.r.status") == "\"done\"" && json(h, "calls.length") == "2")
     }
 
     @Test func myCardPayloadAndOfficialPrompts() {

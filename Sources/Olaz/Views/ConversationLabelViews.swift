@@ -116,9 +116,9 @@ struct LabelManagerView: View {
                             }
                             Spacer()
                             Button { editing = .existing(label) } label: { Image(systemName: "pencil") }
-                                .buttonStyle(.borderless).help("Sửa phân loại")
+                                .buttonStyle(.borderless).help("Sửa phân loại").accessibilityLabel("Sửa phân loại \(label.name)")
                             Button { pendingDelete = label } label: { Image(systemName: "trash") }
-                                .buttonStyle(.borderless).foregroundStyle(.red).help("Xóa phân loại")
+                                .buttonStyle(.borderless).foregroundStyle(.red).help("Xóa phân loại").accessibilityLabel("Xóa phân loại \(label.name)")
                         }
                         .padding(.vertical, 2)
                     }
