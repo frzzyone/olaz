@@ -1251,7 +1251,10 @@
       return real(v) && typeof v.getMessageAsync === 'function' && typeof v.getMappedMessagesByConvIdAsync === 'function' ? v : null;
     };
     if (!cacheHolder && window.__zaloRequire && typeof window.__zaloEachExport === 'function') {
-      window.__zaloEachExport(window.__zaloRequire, (ex) => { if (!cacheHolder && real(ex) && real(ex.default) && cacheIn(ex.default)) cacheHolder = ex.default; });
+      window.__zaloEachExport(window.__zaloRequire, (ex) => {
+        const v = !cacheHolder && real(ex) ? safe(() => ex.default, null) : null;
+        if (real(v) && cacheIn(v)) cacheHolder = v;
+      });
       if (!cacheHolder) diag('resolveMedia: no message cache');
     }
     return cacheHolder && cacheIn(cacheHolder);

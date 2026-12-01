@@ -60,3 +60,9 @@ With the real rescued index and message databases, into a scratch folder on the 
 
 A change of folder also copies what was kept from a chat before it was hidden, because leaving it behind would lose it from the app; the confirmation says so for a cloud folder.
 
+
+## Fetched live (2026-12-01)
+
+The 28 items Zalo's client had not downloaded (26 photos, a video, a document; all received in groups, up to 13 days old): all kept in one round of under four minutes, no failure, no 401/403/429. The files match the hashes in the index, every photo decodes, the video and the document have the right type. No chat was opened.
+
+Three mistakes were found only live, because the tests faked the parts concerned: the running call helper counted as a call; the adapter waited for an open chat (harmless, but not the cause it was taken for); the message cache is in a holder, and the holder was taken for the cache. A missing part is now named in the log. A round that finds no downloader still counts one fetch of the day: too many is the safe direction.
