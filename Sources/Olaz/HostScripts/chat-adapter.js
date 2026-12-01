@@ -1158,7 +1158,7 @@
     const req = window.__zaloRequire;
     if (!req || typeof window.__zaloEachExport !== 'function') return null;
     window.__zaloEachExport(req, (ex) => {
-      if (!ex || (typeof ex !== 'object' && typeof ex !== 'function')) return;
+      if (!real(ex)) return;
       try {
         if (!MEDIA.locator && ex.b && ex.b.HDUrl === 'hdUrl' && ex.b.ThumbUrl === 'thumbUrl' && ex.a && ex.a.QualityOnly && typeof ex.d === 'function' && ex.d.length === 2 && String(ex.d).includes('uniqBy')) MEDIA.locator = ex;
         if (!MEDIA.loadPC && typeof ex.loadPC === 'function' && String(ex.loadPC).includes('LoadPhotoPC')) MEDIA.loadPC = ex.loadPC;
@@ -1166,7 +1166,9 @@
         if (!MEDIA.expired && typeof ex.c === 'function' && typeof ex.b === 'function' && String(ex.c).includes('image.min_shelf_life')) MEDIA.expired = ex.c;
       } catch {}
     });
-    return MEDIA.locator && MEDIA.loadPC && MEDIA.files ? MEDIA : null;
+    if (MEDIA.locator && MEDIA.loadPC && MEDIA.files) return MEDIA;
+    diag('resolveMedia: no ' + ['locator', 'loadPC', 'files'].filter((k) => !MEDIA[k]).join(', '));
+    return null;
   };
   // Failure class of a `loadPC` rejection: HTTP status → 'http-404', Chromium net errors (30000 + n) → 'dns' / 'timeout' / 'offline'.
   const mediaFailureClass = (e) => {
@@ -1241,17 +1243,18 @@
   };
   // A message of a chat that is not loaded (keeping media): the official message cache, which reads the message store and
   // leaves out deleted messages (`getMessageAsync(msgId, convId)`). Nothing is opened or marked as seen.
-  let messageCache = null;
+  // The module ("MPLC") exports a holder; the cache in it is another one for another account, so only the holder is kept.
+  let cacheHolder = null;
   const findMessageCache = () => {
-    if (messageCache || !window.__zaloRequire || typeof window.__zaloEachExport !== 'function') return messageCache;
-    window.__zaloEachExport(window.__zaloRequire, (ex) => {
-      if (messageCache || !real(ex)) return;
-      for (const k of ['a', 'b', 'c', 'default']) {
-        const v = safe(() => ex[k], null);
-        if (real(v) && typeof v.getMessageAsync === 'function' && typeof v.getMappedMessagesByConvIdAsync === 'function') { messageCache = v; return; }
-      }
-    });
-    return messageCache;
+    const cacheIn = (holder) => {
+      const v = safe(() => holder.messageCache, null);
+      return real(v) && typeof v.getMessageAsync === 'function' && typeof v.getMappedMessagesByConvIdAsync === 'function' ? v : null;
+    };
+    if (!cacheHolder && window.__zaloRequire && typeof window.__zaloEachExport === 'function') {
+      window.__zaloEachExport(window.__zaloRequire, (ex) => { if (!cacheHolder && real(ex) && real(ex.default) && cacheIn(ex.default)) cacheHolder = ex.default; });
+      if (!cacheHolder) diag('resolveMedia: no message cache');
+    }
+    return cacheHolder && cacheIn(cacheHolder);
   };
   const storedMessage = async (convId, msgId) => {
     const cache = findMessageCache();
