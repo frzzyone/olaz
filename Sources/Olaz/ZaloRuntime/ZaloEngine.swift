@@ -180,6 +180,7 @@ final class ZaloEngine {
     func start() {
         guard host == nil, runtimeInstall == nil else { return }
         ZaloRuntime.prepareForLaunch()
+        watchLock()
         guard ZaloRuntime.isComplete(ZaloRuntime.current), let install = try? OfficialZaloInstall.locate() else {
             installRuntime()
             return

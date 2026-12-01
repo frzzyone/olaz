@@ -93,6 +93,7 @@ struct MainShellView: View {
         }
         .task {
             consumeNavigationRequest(engine.navigationRequest)
+            followLock()
             applyOfficialFilter(shell.destination)
         }
         // The switcher goes below `disabled` so it is inert during a transfer too.

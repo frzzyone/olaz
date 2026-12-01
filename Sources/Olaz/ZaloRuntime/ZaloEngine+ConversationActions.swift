@@ -437,11 +437,20 @@ extension ZaloEngine {
 
     enum LockStep { case close, open, none }
     /// What the official client's open chat needs: a locked one must not stay open in it (it would be marked as seen), except
-    /// under a call; one that was closed for that and is not locked any more opens again.
+    /// under a call; a selected one that was closed for that and is not locked any more opens again.
     func lockStep(for selection: String?) -> LockStep {
-        guard let selection, conversationActions.hiddenKnown else { return .none }
-        if isConversationLocked(selection) { return openConversationId != nil && !isInCall ? .close : .none }
-        return openConversationId == nil ? .open : .none
+        guard conversationActions.hiddenKnown else { return .none }
+        if let open = openConversationId { return isConversationLocked(open) && !isInCall ? .close : .none }
+        return selection.map { !isConversationLocked($0) } == true ? .open : .none
+    }
+
+    /// Closes a chat that was locked, also while there is no window.
+    func watchLock() {
+        let step = withObservationTracking { lockStep(for: nil) } onChange: { [weak self] in
+            Task { @MainActor in self?.watchLock() }
+        }
+        // Its own change is watched already, and finds nothing open.
+        if step == .close { closeConversation() }
     }
 
     // MARK: Page events

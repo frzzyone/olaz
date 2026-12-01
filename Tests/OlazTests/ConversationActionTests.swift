@@ -209,7 +209,7 @@ import Foundation
         #expect(engine.lockStep(for: "h1") == .none && engine.lockStep(for: nil) == .none)
         engine.conversationActions.hiddenIds = ["h1"]
         #expect(engine.lockStep(for: "h1") == .close)
-        #expect(engine.lockStep(for: "c1") == .none, "another chat is not touched")
+        #expect(engine.lockStep(for: "c1") == .close && engine.lockStep(for: nil) == .close, "it goes by the chat that is open, whatever is selected")
         // Not under a call; once it is over.
         engine.call.busy = true
         #expect(engine.lockStep(for: "h1") == .none)
@@ -223,6 +223,29 @@ import Foundation
         #expect(engine.lockStep(for: "h1") == .none)
         engine.conversationActions.hiddenIds = []
         #expect(engine.lockStep(for: "h1") == .open)
+    }
+
+    /// Nothing but the engine has to be there: the window may be closed.
+    @Test func aLockedChatIsClosedWithoutAWindow() async throws {
+        let engine = ZaloEngine()
+        engine.watchLock()
+        engine.conversationActions.hiddenKnown = true
+        engine.openConversation("h1")
+        engine.call.busy = true
+        engine.conversationActions.hiddenIds = ["h1"]
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(engine.openConversationId == "h1", "not under a call")
+        engine.call.busy = false
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(engine.openConversationId == nil)
+        // And again: it keeps watching.
+        engine.conversationUI.unlock("h1")
+        engine.openConversation("h1")
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(engine.openConversationId == "h1")
+        engine.conversationUI.relock()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(engine.openConversationId == nil)
     }
 
     @Test func resettingThePINRemovesEveryFormerlyHiddenChat() {
