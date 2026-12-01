@@ -66,3 +66,8 @@ A change of folder also copies what was kept from a chat before it was hidden, b
 The 28 items Zalo's client had not downloaded (26 photos, a video, a document; all received in groups, up to 13 days old): all kept in one round of under four minutes, no failure, no 401/403/429. The files match the hashes in the index, every photo decodes, the video and the document have the right type. No chat was opened.
 
 Three mistakes were found only live, because the tests faked the parts concerned: the running call helper counted as a call; the adapter waited for an open chat (harmless, but not the cause it was taken for); the message cache is in a holder, and the holder was taken for the cache. A missing part is now named in the log. A round that finds no downloader still counts one fetch of the day: too many is the safe direction.
+
+## Moved to Nextcloud (2026-12-01)
+
+The user changed the folder to one in a File Provider folder (Nextcloud) in the app. All 21,698 files (18.3 GB) were compared afterwards, byte hashes against the index and against the old folder: all match, nothing extra, no partial file. The old folder is as it was. The upload is Nextcloud's: about two files a second at first, no errors. Not seen yet: a kept file whose data is only in the cloud.
+
