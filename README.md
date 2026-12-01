@@ -82,6 +82,7 @@ OLAZ_TRACE_WORKERS=1 OLAZ_DEBUG_RESPONSES=1 OLAZ_QR_OUT=/tmp/qr.png …
 ```
 
 * Engine diagnostics: `~/Library/Application Support/Olaz/logs/engine.log` (shapes only, no message content or tokens).
+* Web Inspector: on in debug builds; a release build needs `OLAZ_INSPECT=1` in its environment.
 * Dev evaluation channel (debug builds only, off by default): `defaults write app.olaz.mac OlazDevEval -bool YES`.
 
 ## Architecture

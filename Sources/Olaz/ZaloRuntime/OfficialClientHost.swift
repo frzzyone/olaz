@@ -81,16 +81,26 @@ final class OfficialClientHost: NSObject {
         let content = config.userContentController
         content.add(consoleHandler, name: ConsoleHandler.name)
         content.add(stateHandler, name: StateHandler.name)
+        // Issue #1: the native bridges answer only the renderer's own documents (see `admits`).
         content.addScriptMessageHandler(network, contentWorld: .page, name: NetworkProxy.handlerName)
         content.addScriptMessageHandler(bridge, contentWorld: .page, name: ZaloBridge.handlerName)
         let diagnostics = ProcessInfo.processInfo.environment["OLAZ_TRACE_WORKERS"] != nil ? "window.__zaloTraceWorkers = true;" : ""
+        // Still injected into subframes (same-origin frames of the renderer keep the `$z*` globals), but each script
+        // is guarded to run only in app-origin documents: a cross-origin (https) frame keeps its native fetch/XHR/
+        // WebSocket instead of a shim whose bridge would refuse it.
         for script in [diagnostics, ConsoleHandler.script, Self.hostScript("network-shim"), bridge.specScript(), Self.hostScript("local-modules"), Self.hostScript("bridge"), Self.hostScript("sqlite-host"), Self.hostScript("state-adapter"), Self.hostScript("chat-adapter"), Self.hostScript("media-store-adapter"), Self.hostScript("card-actions-adapter"), Self.hostScript("sticker-adapter"), Self.hostScript("composer-adapter"), Self.hostScript("message-actions-adapter"), Self.hostScript("transfer-adapter"), Self.hostScript("conversations-adapter"), Self.hostScript("conversation-actions-adapter"), Self.hostScript("contacts-adapter"), Self.hostScript("group-create-adapter"), Self.hostScript("notification-adapter"), Self.hostScript("zcloud-adapter"), Self.hostScript("poll-adapter"), Self.hostScript("call-adapter")] {
-            content.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+            content.addUserScript(WKUserScript(source: Self.appDocumentsOnly(script), injectionTime: .atDocumentStart, forMainFrameOnly: false))
         }
 
         webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 1100, height: 720), configuration: config)
         webView.customUserAgent = ua
-        webView.isInspectable = true
+        // Issue #1.5: Web Inspector only in debug builds, or on explicit request (OLAZ_INSPECT=1).
+        #if DEBUG
+        let debugBuild = true
+        #else
+        let debugBuild = false
+        #endif
+        webView.isInspectable = Self.inspectable(debugBuild: debugBuild, environment: ProcessInfo.processInfo.environment)
         super.init()
         webView.navigationDelegate = self
         webView.uiDelegate = self
@@ -98,6 +108,58 @@ final class OfficialClientHost: NSObject {
         schemeHandler.bridge = bridge
         network.webView = webView
         bridge.webView = webView
+    }
+
+    nonisolated static let appHost = "local"
+    /// How WebKit serializes the renderer's origin (`window.origin`, the `Origin` request header).
+    nonisolated static let appOrigin = "zalo-app://local"
+
+    /// Whether an origin is the renderer's own: the main frame and the frames that inherit its origin (srcdoc,
+    /// about:blank, blob:). Sandboxed and data: frames have an opaque origin and https frames their own.
+    static func isAppOrigin(protocol proto: String, host: String, port: Int) -> Bool {
+        proto == scheme && host == appHost && port == 0
+    }
+
+    static func isApp(_ frame: WKFrameInfo) -> Bool {
+        let origin = frame.securityOrigin
+        return isAppOrigin(protocol: origin.protocol, host: origin.host, port: origin.port)
+    }
+
+    /// Gate for every script message handler.
+    static func admits(_ message: WKScriptMessage, handler: StaticString) -> Bool {
+        if isApp(message.frameInfo) { return true }
+        EngineLog.shared.refused("message", handler)
+        return false
+    }
+    static let refusal = "EACCES: native bridge not available in this frame"
+
+    /// Wraps a host script (all are single IIFEs, so a block changes no bindings) to run only in app-origin documents.
+    static func appDocumentsOnly(_ script: String) -> String {
+        script.isEmpty ? script : "if (self.origin === '\(appOrigin)') {\n\(script)\n}\n"
+    }
+
+    /// Debug builds, or an explicit OLAZ_INSPECT=1.
+    static func inspectable(debugBuild: Bool, environment: [String: String]) -> Bool {
+        debugBuild || environment["OLAZ_INSPECT"] == "1"
+    }
+
+    enum NavigationFrame { case main, sub, newWindow }
+    enum NavigationDecision { case allow, cancel, openExternally }
+
+    /// The main frame only ever shows the renderer's pages (Swift sends it events and keys); `about:blank` is what
+    /// `shutdown` loads. Subframes may also show https and generated documents: their origin keeps them off the bridges.
+    /// Only app frames (or Swift, for the main frame) choose app pages: a foreign one could pick the page, query and window.name.
+    static func navigation(to url: URL, in frame: NavigationFrame, trusted: Bool) -> NavigationDecision {
+        let urlScheme = url.scheme?.lowercased() ?? ""
+        let isAppPage = urlScheme == scheme && url.host() == appHost && url.port == nil
+        switch frame {
+        case .sub:
+            return isAppPage && trusted || ["https", "about", "blob", "data"].contains(urlScheme) ? .allow : .cancel
+        case .main where isAppPage && trusted || url.absoluteString == "about:blank":
+            return .allow
+        case .main, .newWindow:
+            return ["http", "https"].contains(urlScheme) ? .openExternally : .cancel
+        }
     }
 
     static func hostScript(_ name: String) -> String {
@@ -119,7 +181,7 @@ final class OfficialClientHost: NSObject {
         currentPage = page
         var components = URLComponents()
         components.scheme = Self.scheme
-        components.host = "local"
+        components.host = Self.appHost
         components.path = "/" + page.rawValue
         components.queryItems = query.sorted { $0.key < $1.key }.map { URLQueryItem(name: $0.key, value: $0.value) }
         hostLog.info("loading \(page.rawValue, privacy: .public)")
@@ -200,6 +262,12 @@ extension OfficialClientHost: WKUIDelegate {
     /// The page never shows its own file dialog: only a pick Swift made (`evaluate(_:providingFiles:)`) answers it.
     func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
                  initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping @MainActor ([URL]?) -> Void) {
+        // A foreign frame must not be handed the files the user picked for the app.
+        guard Self.isApp(frame) else {
+            EngineLog.shared.refused("message", "open panel")
+            completionHandler(nil)
+            return
+        }
         let urls = pendingOpenPanel?.urls
         pendingOpenPanel = nil
         guard let urls, !urls.isEmpty else { completionHandler(nil); return }
@@ -224,13 +292,26 @@ extension OfficialClientHost: WKNavigationDelegate {
         onPageEvent?(.failed(error))
     }
 
-    /// Only the renderer's own pages load in this view; links open in the browser.
+    /// Only the renderer's own pages load in this view; links open in the browser (see `navigation(to:in:trusted:)`).
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
         guard let url = action.request.url else { return .cancel }
-        if url.scheme == Self.scheme || url.scheme == "about" || url.scheme == "blob" || url.scheme == "data" { return .allow }
-        if action.targetFrame?.isMainFrame == false { return .allow }
-        if ["http", "https"].contains(url.scheme ?? "") { NSWorkspace.shared.open(url) }
-        return .cancel
+        let frame: NavigationFrame = action.targetFrame.map { $0.isMainFrame ? .main : .sub } ?? .newWindow
+        // Declared non-null, but WebKit has left it nil; nil is not trusted.
+        let source = action.value(forKey: "sourceFrame") as? WKFrameInfo
+        let trusted = source.map { Self.isApp($0) || (frame == .main && $0.isMainFrame) } ?? (frame == .main)
+        switch Self.navigation(to: url, in: frame, trusted: trusted) {
+        case .allow: return .allow
+        case .openExternally:
+            NSWorkspace.shared.open(url)
+            return .cancel
+        case .cancel:
+            switch frame {
+            case .main: EngineLog.shared.refused("navigation", "main frame")
+            case .sub: EngineLog.shared.refused("navigation", "subframe")
+            case .newWindow: EngineLog.shared.refused("navigation", "new window")
+            }
+            return .cancel
+        }
     }
 
     /// Electron's renderer process can crash; WebKit's content process too. Reload.
@@ -257,9 +338,18 @@ final class AsarSchemeHandler: NSObject, WKURLSchemeHandler {
         guard let url = task.request.url else { return }
         // Same-origin endpoint: index.html's CSP (`connect-src 'self' …`) blocks other hosts.
         if url.path() == Self.bridgeSyncPath {
+            // Issue #1. WebKit lets any frame send here (it applies no CORS to this scheme) and leaves `Origin` out of a
+            // foreign frame's `no-cors` POST, so a missing header is foreign too. Our callers are synchronous page XHRs
+            // (bridge.js), which always carry it.
+            guard task.request.value(forHTTPHeaderField: "Origin") == OfficialClientHost.appOrigin else {
+                MainActor.assumeIsolated { EngineLog.shared.refused("message", "bridge-sync") }
+                task.didReceive(HTTPURLResponse(url: url, statusCode: 403, httpVersion: "HTTP/1.1", headerFields: [:])!)
+                task.didFinish()
+                return
+            }
             let body = task.request.httpBody ?? Data()
             let data = MainActor.assumeIsolated { bridge?.handleSyncRequest(body) } ?? Data("{}".utf8)
-            respond(task, url: url, data: data, mime: "application/json")
+            respond(task, url: url, data: data, mime: "application/json", crossOrigin: false)
             return
         }
         let path = url.path()
@@ -444,13 +534,13 @@ final class AsarSchemeHandler: NSObject, WKURLSchemeHandler {
 
     func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) {}
 
-    private func respond(_ task: any WKURLSchemeTask, url: URL, data: Data, mime: String) {
-        let headers = [
+    private func respond(_ task: any WKURLSchemeTask, url: URL, data: Data, mime: String, crossOrigin: Bool = true) {
+        var headers = [
             "Content-Type": mime,
             "Content-Length": "\(data.count)",
-            "Access-Control-Allow-Origin": "*",
             "Cache-Control": "no-cache",
         ]
+        if crossOrigin { headers["Access-Control-Allow-Origin"] = "*" }
         task.didReceive(HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: headers)!)
         task.didReceive(data)
         task.didFinish()
@@ -484,6 +574,7 @@ private final class ConsoleHandler: NSObject, WKScriptMessageHandler {
     var sink: ((String) -> Void)?
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard OfficialClientHost.admits(message, handler: "zlog") else { return }
         let line = "\(message.body)"
         hostLog.debug("\(line, privacy: .private)")
         sink?(line)
@@ -495,6 +586,8 @@ private final class StateHandler: NSObject, WKScriptMessageHandler {
     var sink: (([String: Any]) -> Void)?
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        // Snapshots drive the native UI: a cross-origin frame must not be able to forge them.
+        guard OfficialClientHost.admits(message, handler: "zstate") else { return }
         if let state = message.body as? [String: Any] { sink?(state) }
     }
 }

@@ -48,6 +48,25 @@ final class EngineLog {
         handle?.write(Data(text.utf8))
     }
 
+    /// Refusals recorded in this run.
+    private(set) var refusals: Set<String> = []
+
+    /// Records that the native bridge refused something, once per run. Both arguments are constants of ours:
+    /// never pass a path, URL, origin or anything else the page controls.
+    func refused(_ kind: StaticString, _ name: StaticString) {
+        let entry = "\(kind) \(name)"
+        if refusals.insert(entry).inserted { write("refused: \(entry)") }
+    }
+
+    /// An error without the paths that file errors carry in their description.
+    static func describe(_ error: Error) -> String {
+        switch error {
+        case let error as FileSystemBridge.FSError: error.code
+        case let error as ZaloBridge.BridgeError: error.message
+        default: "\((error as NSError).domain) \((error as NSError).code)"
+        }
+    }
+
     /// Argument summary without values: `(string, object{3}, bytes[512])`.
     static func shape(_ args: [Any]) -> String {
         "(" + args.map { arg -> String in

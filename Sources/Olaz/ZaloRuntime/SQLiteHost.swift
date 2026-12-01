@@ -183,6 +183,11 @@ final class SQLiteHost: @unchecked Sendable {
             sqlite3_close_v2(db)
             throw error
         }
+        // The renderer's SQL stays in its own file. VACUUM attaches '' internally; a name (ATTACH, VACUUM INTO) or an
+        // expression (no name here) would reach any database the user can read, or create a file anywhere.
+        sqlite3_set_authorizer(db, { _, action, name, _, _, _ in
+            action == SQLITE_ATTACH && name?.pointee != 0 ? SQLITE_DENY : SQLITE_OK
+        }, nil)
         let connection = Connection(db: db, name: name, sessional: sessional)
         return lock.withLock {
             if let raced = connections[name] {

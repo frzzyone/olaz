@@ -256,7 +256,7 @@ final class ZaloEngine {
             guard !key.contains("ZLog"), !key.hasPrefix("$zelectron.store"), !key.hasPrefix("$znode.sqliteHost") else { return }
             log.write("bridge \(key)\(EngineLog.shape(args))")
         }
-        host.bridge.onHandlerError = { key, error in log.write("bridge-error \(key): \(error.localizedDescription)") }
+        host.bridge.onHandlerError = { key, error in log.write("bridge-error \(key): \(EngineLog.describe(error))") }
         host.network.onRequestCompleted = { method, url, status in
             log.write("net \(status) \(method) \(url.host() ?? "")\(url.path())")
         }

@@ -153,6 +153,11 @@ final class ZaloBridge: NSObject, WKScriptMessageHandlerWithReply {
         didReceive message: WKScriptMessage,
         replyHandler: @escaping @MainActor @Sendable (Any?, String?) -> Void
     ) {
+        // Issue #1: only the renderer's own frames reach main-process handlers.
+        guard OfficialClientHost.admits(message, handler: "zbridge") else {
+            replyHandler(nil, OfficialClientHost.refusal)
+            return
+        }
         guard let body = message.body as? [String: Any], let kind = body["kind"] as? String else {
             replyHandler(nil, "bad bridge message")
             return

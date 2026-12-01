@@ -133,25 +133,6 @@ enum CloudFiles {
         for url in urls { try? FileManager.default.removeItem(at: url) }
     }
 
-    /// Files whose type could run code when opened (the extension comes from the sender, so it is untrusted):
-    /// same rule as the chat file card.
-    static func mayExecute(_ file: URL, displayName: String) -> Bool {
-        let blocked: Set<String> = ["command", "tool", "terminal", "fileloc", "webloc", "inetloc", "pkg", "mpkg", "app",
-                                    "scpt", "scptd", "workflow", "action", "sh", "bash", "zsh", "csh", "ksh", "jar", "dylib", "bundle"]
-        let packageTypes = ["com.apple.installer-package-archive", "com.apple.finder.fileloc", "com.apple.terminal.shell-script",
-                            "com.apple.web-internet-location", "com.apple.application-script-binary"].compactMap { UTType($0) }
-        for ext in Set([file.pathExtension.lowercased(), (displayName as NSString).pathExtension.lowercased()]) where !ext.isEmpty {
-            if blocked.contains(ext) { return true }
-            guard let type = UTType(filenameExtension: ext) else { continue }
-            if type.conforms(to: .executable) || type.conforms(to: .applicationBundle) || type.conforms(to: .package)
-                || type.conforms(to: .shellScript) || type.conforms(to: .script) || type.conforms(to: .internetLocation)
-                || packageTypes.contains(where: { type.conforms(to: $0) }) {
-                return true
-            }
-        }
-        return false
-    }
-
     /// A same-content copy (APFS clone) of the official cache file with a real name + extension, so AVFoundation,
     /// QuickLook and other apps recognise it. The official cache file stays untouched.
     static func stage(_ file: URL, name: String, ext: String?) -> URL? {

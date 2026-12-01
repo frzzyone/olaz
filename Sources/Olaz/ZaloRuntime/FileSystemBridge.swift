@@ -1,8 +1,8 @@
 import Foundation
 
 /// `$znode.fs`, `$znode.fsPromise`, `$znode.fsExtra` — the Node file APIs the
-/// preload exposed (member list taken from the live client). Writes are confined
-/// to Olaz's data and temp directories; errors carry Node codes (`ENOENT`…).
+/// preload exposed (member list taken from the live client). Reads and writes are confined
+/// to `ZaloPlatform.readableRoots` / `writableRoots`; errors carry Node codes (`ENOENT`…).
 @MainActor
 enum FileSystemBridge {
     struct FSError: LocalizedError {
@@ -14,19 +14,33 @@ enum FileSystemBridge {
     static func install(on bridge: ZaloBridge, platform: ZaloPlatform) {
         let fm = platform.fileManager
 
-        func writable(_ path: String) throws -> String {
-            guard platform.isWritable(path) else { throw FSError(code: "EACCES", path: path) }
+        // Both checks resolve symlinks (`ZaloPlatform`). A refused path looks absent to exists/stat/readdir (ENOENT);
+        // reading or changing it is EACCES.
+        func writable(_ path: String, _ api: StaticString) throws -> String {
+            guard platform.isWritable(path) else {
+                EngineLog.shared.refused("file", api)
+                throw FSError(code: "EACCES", path: path)
+            }
             return path
         }
-        func exists(_ path: String) -> Bool { fm.fileExists(atPath: path) }
-        func requireExists(_ path: String) throws -> String {
-            guard exists(path) else { throw FSError(code: "ENOENT", path: path) }
+        func readable(_ path: String, _ api: StaticString) -> Bool {
+            if platform.isReadable(path) { return true }
+            EngineLog.shared.refused("file", api)
+            return false
+        }
+        func exists(_ path: String, _ api: StaticString = "exists") -> Bool { readable(path, api) && fm.fileExists(atPath: path) }
+        func requireExists(_ path: String, _ api: StaticString) throws -> String {
+            guard exists(path, api) else { throw FSError(code: "ENOENT", path: path) }
             return path
+        }
+        func requireReadable(_ path: String, _ api: StaticString) throws -> String {
+            guard readable(path, api) else { throw FSError(code: "EACCES", path: path) }
+            return try requireExists(path, api)
         }
 
         /// Node `fs.Stats`-shaped object; methods are rebuilt in JS (`local-modules.js`).
         func stat(_ path: String) throws -> [String: Any] {
-            let attrs = try fm.attributesOfItem(atPath: try requireExists(path))
+            let attrs = try fm.attributesOfItem(atPath: try requireExists(path, "stat"))
             let type = attrs[.type] as? FileAttributeType
             let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
             let mtime = (attrs[.modificationDate] as? Date ?? .distantPast).timeIntervalSince1970 * 1000
@@ -44,25 +58,36 @@ enum FileSystemBridge {
         func mkdir(_ path: String, recursive: Bool) throws {
             var isDir: ObjCBool = false
             // fs-extra ensureDir / mkdir -p: an existing directory is success.
-            if recursive, fm.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue { return }
-            try fm.createDirectory(atPath: try writable(path), withIntermediateDirectories: recursive)
+            if recursive, readable(path, "mkdir"), fm.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue { return }
+            try fm.createDirectory(atPath: try writable(path, "mkdir"), withIntermediateDirectories: recursive)
         }
         func remove(_ path: String) throws {
-            if exists(path) { try fm.removeItem(atPath: try writable(path)) }
+            if exists(path, "remove") { try fm.removeItem(atPath: try writable(path, "remove")) }
         }
         func readdir(_ path: String) throws -> [String] {
-            try fm.contentsOfDirectory(atPath: try requireExists(path)).sorted()
+            try fm.contentsOfDirectory(atPath: try requireExists(path, "readdir")).sorted()
+        }
+        /// Both ends are checked before anything changes: a refused call must leave the destination alone.
+        /// Replacing an item with itself, its own child or its own parent would destroy part of the source first.
+        func replace(_ to: String, with source: String, perform: (String, String) throws -> Void) throws {
+            let resolved = URL(fileURLWithPath: source).resolvingSymlinksInPath().path
+            let target = URL(fileURLWithPath: to).resolvingSymlinksInPath().path
+            if resolved == target { return }
+            if resolved.hasPrefix(target + "/") || target.hasPrefix(resolved + "/") { throw FSError(code: "EINVAL", path: to) }
+            if fm.fileExists(atPath: to) { try fm.removeItem(atPath: to) }
+            try perform(source, to)
         }
         func move(_ from: String, _ to: String) throws {
-            _ = try writable(to)
-            if exists(to) { try fm.removeItem(atPath: to) }
-            try fm.moveItem(atPath: try requireExists(from), toPath: to)
+            let target = try writable(to, "move")
+            // The source goes away, so it must be writable too.
+            let source = try requireExists(try writable(from, "move"), "move")
+            try replace(target, with: source) { try fm.moveItem(atPath: $0, toPath: $1) }
         }
         func copy(_ from: String, _ to: String) throws {
-            _ = try writable(to)
-            if exists(to) { try fm.removeItem(atPath: to) }
-            try fm.createDirectory(atPath: (to as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
-            try fm.copyItem(atPath: try requireExists(from), toPath: to)
+            let target = try writable(to, "copy")
+            let source = try requireReadable(from, "copy")
+            try fm.createDirectory(atPath: (target as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+            try replace(target, with: source) { try fm.copyItem(atPath: $0, toPath: $1) }
         }
         func recursive(_ options: Any?) -> Bool {
             ((options as? [String: Any])?["recursive"] as? NSNumber)?.boolValue ?? false
@@ -75,7 +100,7 @@ enum FileSystemBridge {
         }
 
         both(["$znode.fs.access", "$znode.fsPromise.access"], sync: ["$znode.fs.accessSync"]) { args in
-            _ = try requireExists(args.string(0) ?? "")
+            _ = try requireExists(args.string(0) ?? "", "access")
             return nil
         }
         // Node's legacy fs.exists(path, cb) calls back with a bare boolean.
@@ -110,7 +135,8 @@ enum FileSystemBridge {
             return nil
         }
         both(["$znode.fs.link", "$znode.fsPromise.link"]) { args in
-            try fm.linkItem(atPath: try requireExists(args.string(0) ?? ""), toPath: try writable(args.string(1) ?? ""))
+            // The link is the same file under another name: changing one changes both, so the source must be writable.
+            try fm.linkItem(atPath: try requireExists(try writable(args.string(0) ?? "", "link"), "link"), toPath: try writable(args.string(1) ?? "", "link"))
             return nil
         }
         bridge.async("$znode.fs.exists") { args in exists(args.string(0) ?? "") }
@@ -125,12 +151,16 @@ enum FileSystemBridge {
         // when it is there). The media cleanup asks it before removing a cached copy that may be shared with another resource.
         bridge.async("$znode.nativelibs.fileUtilitiesAddon.detectHardlinksAsync") { args in
             let file = args.string(0) ?? "", scope = args.string(1) ?? ""
+            // Outside the readable roots: "not shared" (the official callers' answer for a missing file).
+            guard readable(file, "detectHardlinks"), readable(scope, "detectHardlinks") else { return [String]() }
             return try await Task.detached(priority: .utility) { try FileSystemBridge.hardlinks(of: file, under: scope) }.value
         }
 
         // nativelibs.fileUtils().getDiskUsage(path) — synchronous volume stats.
         bridge.sync("$znode.nativelibs.fileUtilsAddon.getDiskUsage") { args in
-            let url = URL(fileURLWithPath: args.string(0) ?? "/")
+            // Elsewhere the startup volume answers, so the call does not tell which paths exist.
+            let path = args.string(0) ?? "/"
+            let url = URL(fileURLWithPath: platform.isReadable(path) ? path : "/")
             let values = try url.resourceValues(forKeys: [.volumeTotalCapacityKey, .volumeAvailableCapacityKey,
                                                           .volumeAvailableCapacityForImportantUsageKey])
             let total = Int64(values.volumeTotalCapacity ?? 0)
@@ -140,13 +170,13 @@ enum FileSystemBridge {
 
         // Whole-file helpers used across $zFileManager.
         bridge.async("$znode.fs.readFile") { args in
-            let path = try requireExists(args.string(0) ?? "")
+            let path = try requireReadable(args.string(0) ?? "", "readFile")
             let data = fm.contents(atPath: path) ?? Data()
             let encoding = args.string(1) ?? args.dict(1)?["encoding"] as? String
             return encoding == nil ? data : String(decoding: data, as: UTF8.self)
         }
         bridge.async("$znode.fs.writeFile") { args in
-            let path = try writable(args.string(0) ?? "")
+            let path = try writable(args.string(0) ?? "", "writeFile")
             try fm.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
             try (args.data(1) ?? Data()).write(to: URL(fileURLWithPath: path), options: .atomic)
             return nil

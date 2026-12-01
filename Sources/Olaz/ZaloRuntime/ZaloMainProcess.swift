@@ -164,7 +164,7 @@ final class ZaloMainProcess {
             guard !key.contains("ZLog"), !key.hasPrefix("$zelectron.store"), !key.hasPrefix("$znode.sqliteHost") else { return }
             log.write("sw-bridge \(key)\(EngineLog.shape(args))")
         }
-        worker.bridge.onHandlerError = { key, error in log.write("sw-bridge-error \(key): \(error.localizedDescription)") }
+        worker.bridge.onHandlerError = { key, error in log.write("sw-bridge-error \(key): \(EngineLog.describe(error))") }
         worker.network.onRequestCompleted = { method, url, status in
             log.write("sw-net \(status) \(method) \(url.host() ?? "")\(url.path())")
         }
@@ -449,12 +449,7 @@ final class ZaloMainProcess {
         // `_noti_*` (Electron Notification, `$znoti`) → UNUserNotificationCenter (NativeNotifier.swift).
         NativeNotifier.installIPC(on: bridge)
         bridge.handle("__shell__") { args in
-            let path = args.string(1) ?? ""
-            switch args.string(0) {
-            case "showItemInFolder": NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
-            default: return NSWorkspace.shared.open(URL(fileURLWithPath: path))
-            }
-            return true
+            ShellOpenPolicy.perform(args.string(0) ?? "", path: args.string(1) ?? "", platform: platform)
         }
         bridge.handle("__child_process__") { _ in
             throw ZaloBridge.BridgeError(message: "EPERM: child_process is not available")

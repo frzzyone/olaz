@@ -89,24 +89,37 @@ final class ZaloPlatform {
         try data.write(to: storeURL(name), options: .atomic)
     }
 
-    /// The renderer may only touch files inside our data/temp directories
-    /// (plus reads of files the user explicitly picked, which arrive as absolute paths).
-    func isWritable(_ path: String) -> Bool {
-        // Symlinks are resolved on both sides first: a link inside an allowed folder must not lead out of it.
-        // (The longest existing ancestor is resolved; components that do not exist yet cannot be links.)
-        func canonical(_ path: String) -> String {
-            var url = URL(fileURLWithPath: path).standardizedFileURL
-            var rest: [String] = []
-            while url.path != "/", !FileManager.default.fileExists(atPath: url.path) {
-                rest.insert(url.lastPathComponent, at: 0)
-                url = url.deletingLastPathComponent()
-            }
-            var resolved = url.resolvingSymlinksInPath()
-            for part in rest { resolved.appendPathComponent(part) }
-            return resolved.standardizedFileURL.path
-        }
+    /// Folders the renderer may change. Zalo saves received files under the user's Downloads folder by default.
+    var writableRoots: [String] { [userData.path, path("temp"), path("downloads")] }
+
+    /// Folders the renderer may read: also screenshots waiting to be sent, our caches, the installed runtime, and the media
+    /// a migrated SwiftZalo database still points at. (Files the user picks reach the page as WebKit `File`s, not paths.)
+    var readableRoots: [String] {
+        let caches = fileManager.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("Olaz", isDirectory: true)
+        return writableRoots + [ScreenCapture.directory.path, caches.path, ZaloRuntime.current.path] + MediaLoader.legacyLocalRoots
+    }
+
+    func isWritable(_ path: String) -> Bool { Self.contains(path, in: writableRoots) }
+    func isReadable(_ path: String) -> Bool { Self.contains(path, in: readableRoots) }
+
+    /// Symlinks are resolved on both sides first: a link inside an allowed folder must not lead out of it.
+    private static func contains(_ path: String, in roots: [String]) -> Bool {
+        // After a link, the kernel resolves `..` from the link's target; resolving it by name would check another path.
+        guard path.hasPrefix("/"), !path.split(separator: "/").contains("..") else { return false }
         let resolved = canonical(path)
-        // Zalo saves received files under the user's Downloads folder by default.
-        return [userData.path, self.path("temp"), self.path("downloads")].map(canonical).contains { resolved == $0 || resolved.hasPrefix($0 + "/") }
+        return roots.map(canonical).contains { resolved == $0 || resolved.hasPrefix($0 + "/") }
+    }
+
+    /// The longest existing ancestor is resolved; components that do not exist yet cannot be links.
+    private static func canonical(_ path: String) -> String {
+        var url = URL(fileURLWithPath: path).standardizedFileURL
+        var rest: [String] = []
+        while url.path != "/", !FileManager.default.fileExists(atPath: url.path) {
+            rest.insert(url.lastPathComponent, at: 0)
+            url = url.deletingLastPathComponent()
+        }
+        var resolved = url.resolvingSymlinksInPath()
+        for part in rest { resolved.appendPathComponent(part) }
+        return resolved.standardizedFileURL.path
     }
 }
