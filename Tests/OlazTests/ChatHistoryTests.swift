@@ -161,6 +161,92 @@ private enum Fixture {
         }
     }
 
+    /// As seen live: small pages answered within a tenth of a second, one after another, while the reader rests.
+    @Test func aRunOfPagesMovesNothing() async throws {
+        let host = Host()
+        await host.settle(800)
+        await host.up(1800)
+        await host.settle(200)
+        let before = host.onScreen
+        try #require(before.count > 1 && host.requests == 1)
+        var landed = 0
+        for _ in 0..<40 {
+            if host.requests > landed { landed += 1; host.land(15) }
+            await host.settle(100)
+        }
+        await host.settle(600)
+        let now = host.onScreen
+        let shifts = before.compactMap { id, y in now[id].map { abs($0 - y) } }
+        #expect(shifts.count == before.count && (shifts.max() ?? 999) < 2, "after \(landed) pages: \(shifts) of \(before.count)")
+    }
+
+    /// A finger that keeps scrolling up to the top while small pages land one after another: each page goes in above what is
+    /// on screen, which stays where the finger has it.
+    @Test func scrollingToTheTopWhilePagesLand() async throws {
+        let host = Host()
+        await host.settle(800)
+        let scroll = try #require(host.scroll)
+        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+        var landed = 0, jumps: [String] = []
+        for step in 0..<60 {
+            let before = host.onScreen
+            await host.up(60)
+            if host.requests > landed { landed += 1; host.land(15) }
+            await host.settle(40)
+            let now = host.onScreen
+            // A finger step moves everything by 60 points, nothing more.
+            let shifts = before.compactMap { id, y in now[id].map { $0 - y } }
+            if let worst = shifts.max(by: { abs($0 - 60) < abs($1 - 60) }), abs(worst - 60) > 30 { jumps.append("step \(step): \(Int(worst))") }
+            if shifts.isEmpty, before.count > 1 { jumps.append("step \(step): nothing on screen stayed") }
+        }
+        NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: scroll)
+        await host.settle(300)
+        #expect(jumps.isEmpty, "\(jumps)")
+    }
+
+    /// As on opening a chat: the first page of older messages comes right after the newest ones, before anything was measured.
+    @Test(arguments: [0, 50, 150, 400])
+    func aPageRightAfterOpeningKeepsTheNewest(_ wait: Int) async throws {
+        let host = Host(count: 15)
+        if wait > 0 { await host.settle(wait) }
+        host.land(42)
+        await host.settle(1000)
+        #expect(host.frames.fromBottom < 60, "after \(wait) ms: \(Int(host.frames.fromBottom)) from the bottom")
+    }
+
+    /// As on opening a chat: messages come in at the bottom, then pages above, one after another.
+    @Test func newMessagesThenPagesKeepTheNewest() async throws {
+        let host = Host(count: 15)
+        await host.settle(300)
+        for n in 1...3 { host.engine.messages["c1"]?.append(Fixture.message(n)); await host.settle(100) }
+        var landed = 0
+        host.land(50)
+        for _ in 0..<20 {
+            if host.requests > landed { landed += 1; host.land(15) }
+            await host.settle(100)
+        }
+        #expect(host.frames.fromBottom < 60, "\(Int(host.frames.fromBottom)) from the bottom after \(landed) more pages")
+    }
+
+    /// As when the official client trims its list to the newest 15 on a new message.
+    @Test(arguments: [false, true])
+    func theOldestGoingAwayMovesNothingOnScreen(_ reading: Bool) async throws {
+        let host = Host(count: 300)
+        await host.settle(800)
+        if reading { await host.up(1800); await host.settle(300) }
+        let before = host.onScreen
+        let kept = Array((host.engine.messages["c1"] ?? []).suffix(15))
+        host.engine.messages["c1"] = kept + [Fixture.message(1)]
+        await host.settle(600)
+        if reading {
+            let now = host.onScreen, stayed = before.keys.filter { id in kept.contains { $0.id == id } }
+            let shifts = stayed.compactMap { id in now[id].map { abs($0 - before[id]!) } }
+            #expect((shifts.max() ?? 0) < 2, "\(shifts)")
+        } else {
+            #expect(host.frames.fromBottom < 60, "\(Int(host.frames.fromBottom)) from the bottom")
+        }
+    }
+
     @Test func pagesStopWhenNobodyScrolls() async {
         let host = Host(count: 30)
         await host.settle(800)
