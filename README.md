@@ -118,6 +118,27 @@ ZaloMainProcess  ── Swift stand-in for Electron main.js: IPC channel handler
 * **JSBridge/**: standalone JavaScriptCore runtime + WebCrypto shim + libsignal E2EE
   module, for JS-only pieces that run outside the renderer.
 
+## Keeping media (Settings ▸ Lưu trữ)
+
+Zalo deletes photos, videos, voice messages and files from its servers after a while, and Olaz's caches are
+emptied. When turned on, Olaz copies each new item of a chat that is not hidden into a folder you choose
+(Google Drive or Nextcloud are suggested if installed), arranged as `<chat>/<yyyy-MM>/<date> <me|them>[ name] <hash>.<ext>`.
+Media you open is kept too, whatever its age. Off by default; nothing is created or fetched until you turn it on.
+
+- It takes the copy Zalo's client already downloaded, and asks Zalo's own downloader only for what is missing after
+  five minutes: one item at a time, 3 to 8 s apart, at most 300 a day, never during a call or a phone sync, and
+  for an hour or more after a 401, 403 or 429. After launch it catches up on the last 14 days.
+- Files are only added: never replaced, changed or deleted, also when the message is deleted or recalled or you
+  sign out. They are **not encrypted**, and a cloud folder's service gets them.
+- Hidden chats are left out, and nothing is kept while the hidden list is unknown.
+- A folder that is missing, belongs to something else or cannot be written, or less than 5 GB free, pauses
+  keeping; no folder is made in its place. A folder moved in Finder is found again by choosing it; choosing another
+  one copies everything there and leaves the old one as it is.
+- Files whose data a cloud app removed from the Mac still count as kept and are shown when the app provides them.
+- Logs hold kinds and reason codes only: no names, paths or ids.
+
+Not yet seen over a long run: the pacing values, and a week of use without a warning from Zalo.
+
 ## Status
 
 | Area | State |

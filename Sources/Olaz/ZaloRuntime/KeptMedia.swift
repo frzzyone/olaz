@@ -145,6 +145,11 @@ final class KeptMedia: @unchecked Sendable {
     /// An item that must leave no trace (its chat is hidden now).
     func forgetWaiting(conv: String) { run("DELETE FROM items WHERE conv = ? AND state <> 'kept'", [conv]) }
 
+    /// Chats with items that are not kept.
+    func unsettledChats() -> [String] { rows("SELECT DISTINCT conv FROM items WHERE state <> 'kept'").compactMap(\.first) }
+
+    func hasChatFolder(_ conv: String) -> Bool { !rows("SELECT 1 FROM chats WHERE conv = ?", [conv]).isEmpty }
+
     func counts() -> Counts {
         var c = Counts()
         c.kept = rows("SELECT COUNT(DISTINCT path) FROM media").first.flatMap { $0.first }.flatMap { Int($0) } ?? 0

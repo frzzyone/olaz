@@ -21,7 +21,7 @@ Each test must be seen failing first. Writing, names, hidden chats and accounts 
 - [x] 3.1 Native listing of new media ids. Verify: tests on generated databases, including a missing column, a busy database and a chat deleted meanwhile
 - [x] 3.2 Taking what is already there (`ZaloDownloads`, caches, index). Verify: tests that count downloads: none
 - [x] 3.3 `resolveMedia` for unloaded messages, files and voice. Verify: adapter tests with fake services (plain, encrypted, Zalo Cloud, expired, missing service)
-- [ ] 3.4 Opened media is kept. Verify: tests for photo, video, voice and file, and that a hidden chat's is not
+- [x] 3.4 Opened media is kept. Verify: tests for photo, video, voice and file, and that a hidden chat's is not
 
 ## 4. Runner
 
@@ -32,13 +32,13 @@ Each test must be seen failing first. Writing, names, hidden chats and accounts 
 
 ## 5. Interface
 
-- [ ] 5.1 Settings tab: explanation, folder with suggestion and change, on/off, counts, retry, choose a moved folder. Verify: state tests, and labels on every control
+- [x] 5.1 Settings tab: explanation, folder with suggestion and change, on/off, counts, retry, choose a moved folder. Verify: state tests, and labels on every control
 - [x] 5.2 Bringing in rescued media, with progress and counts. Verify: tests for interruption, duplicates and unlinked files
-- [ ] 5.3 Log privacy and README. Verify: log test with marked names; review against the spec
+- [x] 5.3 Log privacy and README. Verify: log test with marked names; review against the spec
 
 ## 6. Integration
 
-- [ ] 6.1 Full suite, CI and an independent review of writing, names and hidden chats. Verify: findings resolved or listed
+- [x] 6.1 Full suite, CI and an independent review of writing, names and hidden chats. Verify: findings resolved or listed
 - [ ] 6.2 (manual) One day: photo, album, video, voice, document, own sends, a recall and a deletion, closed for a while. Verify: files open, show in the chat, and the counts add up
 - [ ] 6.3 (manual) Google Drive, streamed and mirrored: bring in the rescued media, let Drive remove local data, quit Drive, then change the folder and change it back. Verify: everything still shows, no duplicates
 - [ ] 6.4 (manual) One week. Verify: no warning from Zalo; pacing reviewed

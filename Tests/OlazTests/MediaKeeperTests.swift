@@ -12,6 +12,8 @@ private final class Scene {
     var resource: URL { data.appendingPathComponent("ZaloPC/1/ZaloDownloads/resource") }
     var folder: URL { base.appendingPathComponent("Zalo") }
     var hidden: Set<String>? = []
+    /// Chats whose name is not known yet.
+    var unnamed: Set<String> = []
     let localMedia: LocalMedia
     let keeper: MediaKeeper
     let now = Date.now
@@ -21,7 +23,7 @@ private final class Scene {
         keeper = MediaKeeper(localMedia: localMedia, directory: base.appendingPathComponent("index"))
         for url in [messages, resource] { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true) }
         keeper.interval = nil
-        keeper.surroundings = .init(isHidden: { [weak self] id in self?.hidden.map { $0.contains(id) } }, chatName: { $0 == "g1" ? "Gia đình" : "An/../x" }, data: data)
+        keeper.surroundings = .init(isHidden: { [weak self] id in self?.hidden.map { $0.contains(id) } }, chatName: { [weak self] id in self?.unnamed.contains(id) == true ? nil : id == "g1" ? "Gia đình" : "An/../x" }, data: data)
         localMedia.use(account: "1")
         keeper.use(account: "1")
     }
@@ -180,6 +182,19 @@ private final class Scene {
         #expect(s.files.isEmpty && s.keeper.counts == .init())
     }
 
+    /// The chat's folder gets its name once, so it waits for the name.
+    @Test func aChatWhoseNameIsNotKnownYetWaits() async throws {
+        let s = try Scene(); defer { s.end() }
+        s.message("g1", 1); try s.downloaded("g1", 1)
+        s.unnamed = ["g1"]
+        try await s.on()
+        await s.keeper.pass()
+        #expect(s.files.isEmpty && s.keeper.counts == .init(waiting: 1))
+        s.unnamed = []
+        await s.keeper.pass()
+        #expect(s.files.count == 1 && s.files[0].precomposedStringWithCanonicalMapping.hasPrefix("Gia đình/"), "\(s.files)")
+    }
+
     @Test func whatWasKeptBeforeHidingStaysCounted() async throws {
         let s = try Scene(); defer { s.end() }
         s.message("7", 1); s.message("7", 2); try s.downloaded("7", 1)
@@ -252,6 +267,19 @@ private final class Scene {
         s.message("g1", 2, type: 18)
         await s.keeper.opened("g1", "2", .video, file: file)   // not a video, whatever it was opened as
         #expect(s.files.count == 1)
+    }
+
+    @Test func openedVideosAndVoiceMessagesAreKept() async throws {
+        let s = try Scene(); defer { s.end() }
+        s.message("g1", 1, type: 18, age: 300 * 86400); s.message("g1", 2, type: 3, from: "0", age: 300 * 86400)
+        let video = s.base.appendingPathComponent("played"), voice = s.base.appendingPathComponent("heard.m4a")
+        try Scene.mp4.write(to: video); try Data("....ftypM4A ".utf8).write(to: voice)
+        try await s.on()
+        await s.keeper.opened("g1", "1", .video, file: video)
+        await s.keeper.opened("g1", "2", .voice, file: voice)
+        #expect(s.files.count == 2 && s.keeper.counts == .init(kept: 2), "\(s.files) \(s.keeper.counts)")
+        #expect(s.localMedia.file("g1", "1", .video).map { try? Data(contentsOf: $0) } == Scene.mp4)
+        #expect(s.localMedia.file("g1", "2", .voice)?.path.contains(" me ") == true)
     }
 
     @Test func anOpenedItemIsNotKeptTwice() async throws {
@@ -692,6 +720,24 @@ private final class Scene {
         #expect(inFolder(s, "g1", "9", .photo) && inFolder(s, "g1", "1", .photo))
     }
 
+    /// Opened just before a change of folder: never linked to a file that is not in the folder in use.
+    @Test func mediaOpenedDuringAChangeIsNotLost() async throws {
+        let s = try Scene(); defer { s.end() }
+        s.message("g1", 1); try s.downloaded("g1", 1); s.message("g1", 2, type: 19)
+        try await s.on()
+        await s.keeper.pass()
+        let doc = s.base.appendingPathComponent("opened.pdf"), other = s.base.appendingPathComponent("Khác")
+        try Data("%PDF-1".utf8).write(to: doc)
+        let opening = Task { await s.keeper.opened("g1", "2", .file, file: doc, name: "a.pdf") }
+        await Task.yield()
+        await s.keeper.change(to: other)
+        await opening.value
+        #expect(s.keeper.folder?.path == other.path)
+        let present = snapshot(other).keys.filter { !$0.hasSuffix(MediaFolder.markerName) }.count
+        #expect(s.keeper.counts.kept == present, "\(s.keeper.counts) \(present)")
+        if let file = s.localMedia.file("g1", "2", .file) { #expect(file.path.precomposedStringWithCanonicalMapping.contains("/Khác/")) }
+    }
+
     @Test func aChangeThatIsCancelledKeepsTheOldFolder() async throws {
         let s = try Scene(); defer { s.end() }
         try await rescued(s, extra: 40)
@@ -939,6 +985,18 @@ private final class Scene {
         try w.s.downloaded("g1", 1)
         await w.later()
         #expect(w.asked.isEmpty && w.s.keeper.counts == .init(kept: 1))
+    }
+
+    @Test func whatFailedInAChatThatIsHiddenNowLeavesNoTrace() async throws {
+        let w = try World(); defer { w.s.end() }
+        w.answer = { _ in .expired }
+        w.s.message("7", 1)
+        try await w.s.on()
+        await w.s.keeper.pass(); await w.later()
+        #expect(w.s.keeper.counts == .init(expired: 1))
+        w.s.hidden = ["7"]
+        await w.s.keeper.pass()
+        #expect(w.s.keeper.counts == .init(), "\(w.s.keeper.counts)")
     }
 
     @Test func expiredItemsAreNotAskedForAgain() async throws {
@@ -1281,5 +1339,13 @@ private final class Scene {
         #expect(MediaPlace.cloud(drive.appendingPathComponent("x"), home: home) == "Google Drive")
         #expect(MediaPlace.cloud(home.appendingPathComponent("Library/CloudStorage/Nextcloud-x/y"), home: home) == "Nextcloud")
         #expect(MediaPlace.cloud(home.appendingPathComponent("Pictures/Zalo"), home: home) == nil)
+    }
+
+    /// Every reason keeping stops is said, and nothing is said while it works.
+    @Test @MainActor func everyStopIsExplained() {
+        for pause in MediaKeeper.Pause.allCases { #expect(MediaSettings.text(.paused(pause))?.isEmpty == false, "\(pause)") }
+        for problem in MediaKeeper.CopyProblem.allCases { #expect(MediaSettings.text(problem)?.isEmpty == false, "\(problem)") }
+        for status in [MediaKeeper.Status.off, .idle, .working] { #expect(MediaSettings.text(status) == nil) }
+        #expect(MediaSettings.text(nil as MediaKeeper.CopyProblem?) == nil)
     }
 }
