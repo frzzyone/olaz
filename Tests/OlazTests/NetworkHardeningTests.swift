@@ -11,7 +11,7 @@ struct FakeHelper {
     let proxy: FingerprintProxy
 
     init(_ reply: String = "", raw: String? = nil) throws {
-        directory = TestTemp.root.appendingPathComponent("fp" + UUID().uuidString.prefix(6))
+        directory = FileManager.default.temporaryDirectory.appendingPathComponent("fp" + UUID().uuidString.prefix(6))
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let script = raw ?? """
             #!/usr/bin/perl

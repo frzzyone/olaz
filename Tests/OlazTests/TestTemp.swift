@@ -2,6 +2,7 @@ import Foundation
 
 /// The run's temporary files, in one folder that goes when the test process ends. Foundation ignores `TMPDIR`, so this is
 /// the only way to keep them out of the user's temp folder. A folder of a run that crashed goes with the next run.
+/// Unix sockets stay in the system folder: their path must fit in 103 bytes.
 enum TestTemp {
     static let root: URL = {
         let fm = FileManager.default, system = fm.temporaryDirectory
