@@ -56,7 +56,7 @@ Tests run with Xcode 27 and never contact live services. Each task's test must b
 
 - [x] 5.0 Close the gaps between the fix sets: a banner reply answered after logout, a renderer crash whose reload never starts, private text in socket diagnostics. Verify: `FixSetSeamTests`, each seen failing first
 - [x] 5.1 Review every change independently of its author. Verify: findings resolved or listed
-- [ ] 5.2 Full suite ten times, Go race tests, debug and release builds. Verify: no failures
+- [x] 5.2 Full suite ten times, Go race tests, debug and release builds. Verify: no failures
 - [ ] 5.3 (manual) Two accounts: log out, log in, check for leftovers
 - [ ] 5.4 (manual) Sleep and wake, Wi-Fi switch, large download, large sync
 - [ ] 5.5 (manual) Screenshot, mentions, album, drafts, hidden chats, calls
