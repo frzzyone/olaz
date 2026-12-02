@@ -337,7 +337,7 @@ struct GroupComposeModelTests {
     }
 
     private func jpegFile(_ image: CGImage, quality: Double = 0.9) throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("olaz-avatar-\(UUID().uuidString).jpg")
+        let url = TestTemp.root.appendingPathComponent("olaz-avatar-\(UUID().uuidString).jpg")
         let dest = try #require(CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil))
         CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
         #expect(CGImageDestinationFinalize(dest))

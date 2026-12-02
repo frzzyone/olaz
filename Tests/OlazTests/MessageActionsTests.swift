@@ -442,7 +442,7 @@ import Foundation
 @Suite struct HardlinkLookupTests {
     @Test func findsTheLinksOfAFileUnderAFolder() throws {
         let fm = FileManager.default
-        let root = fm.temporaryDirectory.appendingPathComponent("olaz-hardlinks-\(UUID().uuidString)")
+        let root = TestTemp.root.appendingPathComponent("olaz-hardlinks-\(UUID().uuidString)")
         defer { try? fm.removeItem(at: root) }
         let picture = root.appendingPathComponent("picture"), cache = root.appendingPathComponent("Cache/sub")
         try fm.createDirectory(at: picture, withIntermediateDirectories: true)

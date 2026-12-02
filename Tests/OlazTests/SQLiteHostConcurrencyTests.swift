@@ -6,7 +6,7 @@ import SQLite3
 /// Pages (the main window, the hidden shared-worker window) open, migrate and close the same databases at once.
 @Suite struct SQLiteHostConcurrencyTests {
     private func host() throws -> SQLiteHost {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("OlazSQLiteConcurrency-\(UUID().uuidString)", isDirectory: true)
+        let root = TestTemp.root.appendingPathComponent("OlazSQLiteConcurrency-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         return SQLiteHost(root: root)
     }

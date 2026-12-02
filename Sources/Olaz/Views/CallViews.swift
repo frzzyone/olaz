@@ -95,6 +95,7 @@ private struct IncomingCallBanner: View {
             }
             .buttonStyle(.borderless)
             .help("Ẩn")
+            .accessibilityLabel("Ẩn thông báo cuộc gọi")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)

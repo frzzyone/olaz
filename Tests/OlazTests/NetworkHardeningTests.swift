@@ -575,7 +575,7 @@ struct NetworkHardeningTests {
         await #expect(throws: PinnedHTTPSClient.ClientError.self) {
             try await PinnedHTTPSClient.get(url, addresses: addresses, timeout: 2)
         }
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let file = TestTemp.root.appendingPathComponent(UUID().uuidString)
         await #expect(throws: PinnedHTTPSClient.ClientError.self) {
             try await PinnedHTTPSClient.download(url, addresses: addresses, to: file, idleTimeout: 2)
         }

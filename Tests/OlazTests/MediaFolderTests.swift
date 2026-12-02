@@ -44,7 +44,7 @@ struct MediaNameTests {
 
 @Suite(.serialized)
 struct MediaFolderTests {
-    let base = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("olaz-mf-\(UUID())")
+    let base = TestTemp.root.resolvingSymlinksInPath().appendingPathComponent("olaz-mf-\(UUID())")
     var place: URL { base.appendingPathComponent("Zalo") }
     let date = Date(timeIntervalSince1970: 1_700_000_000)
 

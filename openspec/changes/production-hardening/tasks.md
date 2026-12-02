@@ -50,7 +50,7 @@ Tests run with Xcode 27 and never contact live services. Each task's test must b
 - [x] 4.6 Send isolation and late settlement. Verify: fake-clock tests
 - [x] 4.7 Drafts per conversation. Verify: test
 - [x] 4.8 Screenshot change count. Verify: test
-- [ ] 4.9 Keyboard and label basics for the controls the audit named. Verify: labels present
+- [x] 4.9 Keyboard and label basics for the controls the audit named. Verify: labels present
 
 ## 5. Integration
 

@@ -5,7 +5,7 @@ import Foundation
 /// The Zalo runtime Olaz installs into its own folder instead of needing Zalo PC (ZaloRuntimeInstaller.swift).
 @Suite struct ZaloRuntimeTests {
     private func temporaryRoot() throws -> URL {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("olaz-runtime-\(UUID())", isDirectory: true)
+        let root = TestTemp.root.appendingPathComponent("olaz-runtime-\(UUID())", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         return root
     }

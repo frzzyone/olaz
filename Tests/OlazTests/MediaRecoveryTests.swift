@@ -37,7 +37,7 @@ import CryptoKit
 }
 
 private func tempDir(_ name: String = "t") throws -> URL {
-    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("\(name)-\(UUID().uuidString)", isDirectory: true)
+    let dir = TestTemp.root.appendingPathComponent("\(name)-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     return dir
 }
@@ -338,7 +338,7 @@ private func hasQuarantine(_ url: URL) -> Bool { getxattr(url.path, "com.apple.q
 
     // 1: a remembered file that the view could not decode is looked up again on retry.
     @MainActor @Test func forceDropsARememberedFileVerdict() async throws {
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("bad-\(UUID().uuidString).jpg")
+        let file = TestTemp.root.appendingPathComponent("bad-\(UUID().uuidString).jpg")
         try Data("not an image".utf8).write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
         let resolver = MediaResolver()
@@ -407,7 +407,7 @@ private func hasQuarantine(_ url: URL) -> Bool { getxattr(url.path, "com.apple.q
 
     @Test func hostNotFoundIsNotRetried() async {
         // `.invalid` never resolves; for a non-Zalo host no DoH is involved, so this only checks the error is surfaced.
-        let loader = MediaLoader(cacheDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("ml-\(UUID().uuidString)"))
+        let loader = MediaLoader(cacheDirectory: TestTemp.root.appendingPathComponent("ml-\(UUID().uuidString)"))
         await #expect(throws: (any Error).self) { _ = try await loader.data(for: URL(string: "https://nonexistent-host.invalid/a.jpg")!, deadline: 8) }
     }
 }
@@ -427,7 +427,7 @@ extension Data {
 
 @Suite struct VideoPosterTests {
     @Test func detectsVideoSavedAsThumbnail() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let dir = TestTemp.root.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let mp4 = dir.appendingPathComponent("a_t.jpg")

@@ -43,7 +43,7 @@ struct HostHarness {
         func u32(_ v: Int) -> Data { withUnsafeBytes(of: UInt32(v).littleEndian) { Data($0) } }
         let padded = (json.count + 3) & ~3
         let header = u32(padded + 4) + u32(json.count) + json + Data(count: padded - json.count)
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("olaz-test-\(UUID()).asar")
+        let url = TestTemp.root.appendingPathComponent("olaz-test-\(UUID()).asar")
         try (u32(4) + u32(header.count) + header + payload).write(to: url)
         return url
     }
@@ -224,7 +224,7 @@ struct BridgeBoundaryRules {
     }
 
     @Test func networkBridgeDoesNotReadFiles() async throws {
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("olaz-secret-\(UUID())")
+        let file = TestTemp.root.appendingPathComponent("olaz-secret-\(UUID())")
         try Data("secret".utf8).write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
         for url in [file.absoluteString, file.absoluteString.replacingOccurrences(of: "file:", with: "FILE:")] {

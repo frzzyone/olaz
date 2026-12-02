@@ -28,6 +28,21 @@ import SwiftUI
         #expect(checked >= 5)
     }
 
+    /// The same with the symbol on the line after `label: {`, and for menus: a label before the next control.
+    @Test func iconOnlyLabelsOnTheirOwnLineHaveALabel() throws {
+        var checked = 0
+        for (name, lines) in try sources() {
+            for (i, line) in lines.enumerated() where line.hasSuffix("label: {") && i + 1 < lines.count
+                && lines[i + 1].trimmingCharacters(in: .whitespaces).hasPrefix("Image(systemName:") {
+                checked += 1
+                let rest = lines[(i + 2)..<min(i + 16, lines.count)]
+                let end = rest.firstIndex { line in ["Button", "Menu", "Toggle"].contains { line.trimmingCharacters(in: .whitespaces).hasPrefix($0) } } ?? rest.endIndex
+                #expect(rest[..<end].contains { $0.contains(".accessibilityLabel(") }, "\(name):\(i + 1)")
+            }
+        }
+        #expect(checked >= 4)
+    }
+
     /// A click target that is not a button must also open from the keyboard and for VoiceOver (`opensOnActivate`). The rest only
     /// focus a field, close a backdrop, or have a button beside them that does the same.
     @Test func clickTargetsAreReachableFromTheKeyboard() throws {

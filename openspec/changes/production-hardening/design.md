@@ -37,7 +37,7 @@ Upstream PR #21 fixes some of these. It is not merged: it removes the ALPS exten
 
 Found by the implementers or while merging, and not fixed by the tasks above:
 
-- Keyboard and accessibility changes are checked by reading the source only (task 4.9 stays open).
+- Keyboard and accessibility changes are checked by reading the source only (`AccessibilityTests`): icon-only buttons and menus need a label, and click targets that are not buttons need keyboard activation. Keyboard focus on chat media is checked by hand (5.5).
 - The shared settings cache is partly fixed: writes are merged, reads can be stale.
 - Phone sync has its own list of defects and no adapter tests.
 

@@ -8,7 +8,7 @@ import WebKit
 @Suite(.serialized)
 struct StoreIntegrityTests {
     private func platform() -> ZaloPlatform {
-        ZaloPlatform(appVersion: "0", userData: FileManager.default.temporaryDirectory.appendingPathComponent("OlazStores-\(UUID().uuidString)", isDirectory: true))
+        ZaloPlatform(appVersion: "0", userData: TestTemp.root.appendingPathComponent("OlazStores-\(UUID().uuidString)", isDirectory: true))
     }
 
     @Test func aCorruptStoreIsNotReplacedByAPartialUpdate() throws {

@@ -9,7 +9,7 @@ import WebKit
 @Suite(.serialized)
 struct LogPrivacyTests {
     private func directory() -> URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("OlazLog-\(UUID().uuidString)", isDirectory: true)
+        TestTemp.root.appendingPathComponent("OlazLog-\(UUID().uuidString)", isDirectory: true)
     }
 
     @Test func theLogRotatesAtItsLimit() throws {

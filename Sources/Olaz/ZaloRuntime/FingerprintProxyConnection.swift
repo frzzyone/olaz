@@ -62,7 +62,7 @@ extension FingerprintProxy {
             setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
             var address = sockaddr_un()
             address.sun_family = sa_family_t(AF_UNIX)
-            guard path.utf8.count < MemoryLayout<sockaddr_un>.size - 1,
+            guard path.utf8.count <= UnixSocketServer.maxPathLength,     // `sun_path`, not the whole address
                   path.withCString({ cstring -> Bool in
                       withUnsafeMutableBytes(of: &address.sun_path) { destination in
                           destination.copyBytes(from: UnsafeRawBufferPointer(start: cstring, count: strlen(cstring) + 1))

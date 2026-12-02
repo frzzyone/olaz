@@ -20,7 +20,7 @@ struct SQLitePageLifecycleTests {
     }
 
     @Test func aPageThatNavigatesAwayGivesUpItsMigration() async throws {
-        let userData = FileManager.default.temporaryDirectory.appendingPathComponent("OlazSQLitePage-\(UUID().uuidString)", isDirectory: true)
+        let userData = TestTemp.root.appendingPathComponent("OlazSQLitePage-\(UUID().uuidString)", isDirectory: true)
         let mainProcess = ZaloMainProcess(platform: ZaloPlatform(appVersion: "0", userData: userData))
         let sqlite = try #require(mainProcess.sqlite)
         let harness = try HostHarness(files: ["index.html": "<html><body><script>window.seen={main:{}}</script></body></html>"]) { sqlite.install(on: $0) }
