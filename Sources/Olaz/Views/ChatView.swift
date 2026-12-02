@@ -553,7 +553,9 @@ struct MessageList: View {
                 if let row = frames.place(in: Set(msgs.map(\.id))),
                    let anchor = ChatHistory.anchor(y: row.frame.minY, height: row.frame.height, visible: frames.visible) {
                     proxy.scrollTo(row.id, anchor: anchor)
+                    checkPlace(row.id, row.frame.minY)
                 } else {
+                    EngineLog.shared.write("chat older shown without a row on screen: kept by \(topId == nil ? "the old first message" : "the top row")")
                     let target = ChatRow.restoreTarget(topId, fallback: old, in: rows)
                     topId = target
                     proxy.scrollTo(target, anchor: .top)
@@ -598,6 +600,20 @@ struct MessageList: View {
                 }
             }
             .animation(.snappy(duration: 0.2), value: nearBottom || away)
+        }
+    }
+
+    /// Diagnostics, without names or ids: a row that was kept in place while older messages went in, and is not there after all.
+    private func checkPlace(_ row: String, _ y: CGFloat) {
+        Task {
+            try? await Task.sleep(for: .milliseconds(300))
+            // A chat shorter than the view only grows downwards.
+            guard !moving, frames.content > frames.visible + 120 else { return }
+            if let now = frames.onScreen[row]?.minY {
+                if abs(now - y) > 40 { EngineLog.shared.write("chat older shown: the row on screen moved \(Int(now - y)) pt") }
+            } else if !frames.ids.contains(row) {
+                EngineLog.shared.write("chat older shown: the row on screen went off screen")
+            }
         }
     }
 
