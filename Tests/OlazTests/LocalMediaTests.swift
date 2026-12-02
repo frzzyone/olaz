@@ -7,7 +7,7 @@ import Testing
 @MainActor
 @Suite(.serialized)
 struct LocalMediaTests {
-    let base = FileManager.default.temporaryDirectory.appendingPathComponent("olaz-localmedia-\(UUID())")
+    let base = TestTemp.root.appendingPathComponent("olaz-localmedia-\(UUID())")
     var root: URL { base.appendingPathComponent("files") }
 
     init() throws { try FileManager.default.createDirectory(at: root.appendingPathComponent("a"), withIntermediateDirectories: true) }

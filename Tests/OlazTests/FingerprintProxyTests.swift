@@ -17,7 +17,7 @@ final class FingerprintProxyTests: XCTestCase {
     }()
 
     /// Not `shared`: its socket is in the user's real data directory.
-    private static let proxy = FingerprintProxy(helper: helperURL, socketDirectory: FileManager.default.temporaryDirectory)
+    private static let proxy = FingerprintProxy(helper: helperURL, socketDirectory: TestTemp.root)
 
     /// A tiny local HTTP server: one response per request, served from a queue.
     private final class LocalHTTPServer: @unchecked Sendable {

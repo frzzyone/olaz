@@ -107,7 +107,7 @@ import SwiftUI
 
     /// Received files are judged by what they are, not only by their name.
     @Test func filesThatMayRunAreNotOpened() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let dir = TestTemp.root.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let plain = dir.appendingPathComponent("a.txt"), program = dir.appendingPathComponent("b"), alias = dir.appendingPathComponent("c.txt")

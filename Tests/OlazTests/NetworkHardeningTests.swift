@@ -11,7 +11,7 @@ struct FakeHelper {
     let proxy: FingerprintProxy
 
     init(_ reply: String = "", raw: String? = nil) throws {
-        directory = FileManager.default.temporaryDirectory.appendingPathComponent("fp" + UUID().uuidString.prefix(6))
+        directory = TestTemp.root.appendingPathComponent("fp" + UUID().uuidString.prefix(6))
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let script = raw ?? """
             #!/usr/bin/perl
@@ -575,7 +575,7 @@ struct NetworkHardeningTests {
         await #expect(throws: PinnedHTTPSClient.ClientError.self) {
             try await PinnedHTTPSClient.get(url, addresses: addresses, timeout: 2)
         }
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let file = TestTemp.root.appendingPathComponent(UUID().uuidString)
         await #expect(throws: PinnedHTTPSClient.ClientError.self) {
             try await PinnedHTTPSClient.download(url, addresses: addresses, to: file, idleTimeout: 2)
         }

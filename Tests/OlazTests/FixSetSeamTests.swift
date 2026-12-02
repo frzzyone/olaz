@@ -32,7 +32,7 @@ struct FixSetSeamTests {
 
     /// The dead page's migration ends at once, whether or not the reload gets as far as navigating.
     @Test func crashEndsThePageBeforeTheReload() async throws {
-        let userData = FileManager.default.temporaryDirectory.appendingPathComponent("olaz-seam-\(UUID())", isDirectory: true)
+        let userData = TestTemp.root.appendingPathComponent("olaz-seam-\(UUID())", isDirectory: true)
         let mainProcess = ZaloMainProcess(platform: ZaloPlatform(appVersion: "0", userData: userData))
         let sqlite = try #require(mainProcess.sqlite)
         let harness = try HostHarness(files: Self.page) { sqlite.install(on: $0) }

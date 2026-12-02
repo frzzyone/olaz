@@ -11,7 +11,7 @@ struct RendererFileAccessTests {
     let bridge = ZaloBridge()
 
     init() throws {
-        base = FileManager.default.temporaryDirectory.appendingPathComponent("olaz-files-\(UUID())", isDirectory: true)
+        base = TestTemp.root.appendingPathComponent("olaz-files-\(UUID())", isDirectory: true)
         platform = ZaloPlatform(appVersion: "0", userData: base.appendingPathComponent("data", isDirectory: true))
         FileSystemBridge.install(on: bridge, platform: platform)
         FileManagerBridge.install(on: bridge, platform: platform)

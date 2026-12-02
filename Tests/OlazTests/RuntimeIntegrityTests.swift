@@ -10,7 +10,7 @@ import Testing
         func u32(_ v: Int) -> Data { withUnsafeBytes(of: UInt32(v).littleEndian) { Data($0) } }
         let padded = (json.count + 3) & ~3
         let pickle = u32(padded + 4) + u32(json.count) + json + Data(count: padded - json.count)
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("olaz-bounds-\(UUID()).asar")
+        let url = TestTemp.root.appendingPathComponent("olaz-bounds-\(UUID()).asar")
         try (u32(4) + u32(pickle.count) + pickle + Data(payload.utf8)).write(to: url)
         return url
     }
@@ -55,14 +55,14 @@ import Testing
     @Test func truncatedHeaders() throws {
         let whole = try Data(contentsOf: archive(header: #"{"files":{"a":{"offset":"0","size":7}}}"#))
         for count in 0..<whole.count - 7 {
-            let url = FileManager.default.temporaryDirectory.appendingPathComponent("olaz-trunc-\(UUID()).asar")
+            let url = TestTemp.root.appendingPathComponent("olaz-trunc-\(UUID()).asar")
             try whole.prefix(count).write(to: url)
             defer { try? FileManager.default.removeItem(at: url) }
             _ = (try? AsarArchive(url: url))?.read("a")
         }
         var huge = whole
         huge.replaceSubrange(4..<8, with: [0xff, 0xff, 0xff, 0xff])
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("olaz-huge-\(UUID()).asar")
+        let url = TestTemp.root.appendingPathComponent("olaz-huge-\(UUID()).asar")
         try huge.write(to: url)
         #expect((try? AsarArchive(url: url))?.read("a") == nil)
     }
@@ -94,7 +94,7 @@ import Testing
     private func fallbacks(status: String, body: String, sha256: String?) async throws -> Int {
         let (listener, url) = try await serve(status, body: body)
         defer { listener.cancel() }
-        let work = FileManager.default.temporaryDirectory.appendingPathComponent("olaz-fallback-\(UUID())", isDirectory: true)
+        let work = TestTemp.root.appendingPathComponent("olaz-fallback-\(UUID())", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: work) }
         let asked = Counter()
         var installer = ZaloRuntimeInstaller(release: .init(version: "0-test", url: url, sha256: sha256), work: work)
@@ -122,7 +122,7 @@ import Testing
         listener.cancel()
         try await Task.sleep(for: .milliseconds(200))
         let asked = Counter()
-        let work = FileManager.default.temporaryDirectory.appendingPathComponent("olaz-fallback-\(UUID())", isDirectory: true)
+        let work = TestTemp.root.appendingPathComponent("olaz-fallback-\(UUID())", isDirectory: true)
         var installer = ZaloRuntimeInstaller(release: .init(version: "0-test", url: url, sha256: "00"), work: work)
         installer.latest = { asked.add(); throw ZaloRuntimeInstaller.Failure(message: "stub") }
         await #expect(throws: (any Error).self) { try await installer.install(into: work.appendingPathComponent("current")) }
@@ -139,7 +139,7 @@ import Testing
 
 @MainActor
 @Suite struct HelperAndInstanceTests {
-    private let folder = FileManager.default.temporaryDirectory.appendingPathComponent("olaz-helper-\(UUID())", isDirectory: true)
+    private let folder = TestTemp.root.appendingPathComponent("olaz-helper-\(UUID())", isDirectory: true)
 
     @Test func unsignedCaptureToolIsNotStarted() async throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

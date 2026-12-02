@@ -14,7 +14,7 @@ struct LifecycleReviewTests {
     }
     private static let slow = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x < 12000000) SELECT count(*) AS n FROM c"
 
-    private func host() -> SQLiteHost { SQLiteHost(root: FileManager.default.temporaryDirectory.appendingPathComponent("olaz-lifecycle-\(UUID())")) }
+    private func host() -> SQLiteHost { SQLiteHost(root: TestTemp.root.appendingPathComponent("olaz-lifecycle-\(UUID())")) }
     private func st(_ query: String) -> SQLiteHost.Statement { .init(query: query, params: []) }
     /// nil when it has not answered in time.
     private func outcome<T: Sendable>(_ seconds: Double, _ body: @escaping @Sendable () async throws -> T) async -> Result<T, Error>? {
@@ -92,7 +92,7 @@ struct LifecycleReviewTests {
     // MARK: Pages
 
     @MainActor private func app() throws -> (ZaloMainProcess, HostHarness) {
-        let process = ZaloMainProcess(platform: ZaloPlatform(appVersion: "0", userData: FileManager.default.temporaryDirectory.appendingPathComponent("olaz-lifecycle-\(UUID())")))
+        let process = ZaloMainProcess(platform: ZaloPlatform(appVersion: "0", userData: TestTemp.root.appendingPathComponent("olaz-lifecycle-\(UUID())")))
         let sqlite = try #require(process.sqlite)
         let harness = try HostHarness(files: ["index.html": "<script>window.seen={main:{}}</script>"]) { sqlite.install(on: $0) }
         process.host = harness.host

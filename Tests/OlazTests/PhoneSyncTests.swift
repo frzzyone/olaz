@@ -68,7 +68,7 @@ struct PhoneSyncTests {
         let harness = try HostHarness(files: ["index.html": "<script>window.seen={main:{}}</script>"])
         defer { harness.host.shutdown() }
         let engine = ZaloEngine()
-        engine.adopt(host: harness.host, mainProcess: ZaloMainProcess(platform: ZaloPlatform(appVersion: "0", userData: FileManager.default.temporaryDirectory.appendingPathComponent("olaz-sync-\(UUID())"))))
+        engine.adopt(host: harness.host, mainProcess: ZaloMainProcess(platform: ZaloPlatform(appVersion: "0", userData: TestTemp.root.appendingPathComponent("olaz-sync-\(UUID())"))))
         _ = try await harness.load(expecting: ["main"])
         engine.handleTransfer(state: state("transferring"))
         #expect(engine.isTransferModal && TransferGuard.isHoldingAwake)
@@ -80,7 +80,7 @@ struct PhoneSyncTests {
 
     /// Two pages, as in the app: one deletes a database the other has open.
     @Test func databaseDeletedByAnotherPageIsReopenedWithItsSchema() async throws {
-        let sql = SQLiteHost(root: FileManager.default.temporaryDirectory.appendingPathComponent("olaz-phonesync-\(UUID())"))
+        let sql = SQLiteHost(root: TestTemp.root.appendingPathComponent("olaz-phonesync-\(UUID())"))
         func page() throws -> HostHarness {
             try HostHarness(files: ["index.html": "<script>window.seen={main:{}}</script>"]) { sql.install(on: $0); $0.value("$znode.sqliteHostEnabled", true) }
         }
@@ -127,8 +127,8 @@ struct PhoneSyncTests {
     /// Zalo's sync stops and restarts its database workers under the same name. The dead worker's channel must not
     /// stand in for the new one's: left without a port, every statement the new worker sends waits for a timeout.
     @Test func restartedWorkerGetsItsOwnDatabaseChannel() async throws {
-        let sql = SQLiteHost(root: FileManager.default.temporaryDirectory.appendingPathComponent("olaz-phonesync-\(UUID())"))
-        let page = try HostHarness(files: ["index.html": "<script>window.seen={main:{}}</script>"]) { ZaloMainProcess(platform: ZaloPlatform(appVersion: "0", userData: FileManager.default.temporaryDirectory.appendingPathComponent("olaz-sync-\(UUID())"))).install(on: $0); sql.install(on: $0); $0.value("$znode.sqliteHostEnabled", true) }
+        let sql = SQLiteHost(root: TestTemp.root.appendingPathComponent("olaz-phonesync-\(UUID())"))
+        let page = try HostHarness(files: ["index.html": "<script>window.seen={main:{}}</script>"]) { ZaloMainProcess(platform: ZaloPlatform(appVersion: "0", userData: TestTemp.root.appendingPathComponent("olaz-sync-\(UUID())"))).install(on: $0); sql.install(on: $0); $0.value("$znode.sqliteHostEnabled", true) }
         defer { page.host.shutdown() }
         _ = try await page.load(expecting: ["main"])
         // Through the global, as the official worker wrapper calls it: (current, target, channelID), then (name).
@@ -163,8 +163,8 @@ struct PhoneSyncTests {
 
     /// A worker stopped while it was upgrading a schema: the next one must not wait ten minutes for its answer.
     @Test func schemaUpgradeOfAStoppedWorkerIsHandedToTheNextOne() async throws {
-        let sql = SQLiteHost(root: FileManager.default.temporaryDirectory.appendingPathComponent("olaz-phonesync-\(UUID())"))
-        let page = try HostHarness(files: ["index.html": "<script>window.seen={main:{}}</script>"]) { ZaloMainProcess(platform: ZaloPlatform(appVersion: "0", userData: FileManager.default.temporaryDirectory.appendingPathComponent("olaz-sync-\(UUID())"))).install(on: $0); sql.install(on: $0); $0.value("$znode.sqliteHostEnabled", true) }
+        let sql = SQLiteHost(root: TestTemp.root.appendingPathComponent("olaz-phonesync-\(UUID())"))
+        let page = try HostHarness(files: ["index.html": "<script>window.seen={main:{}}</script>"]) { ZaloMainProcess(platform: ZaloPlatform(appVersion: "0", userData: TestTemp.root.appendingPathComponent("olaz-sync-\(UUID())"))).install(on: $0); sql.install(on: $0); $0.value("$znode.sqliteHostEnabled", true) }
         defer { page.host.shutdown() }
         _ = try await page.load(expecting: ["main"])
         let result = await page.host.evaluate("""

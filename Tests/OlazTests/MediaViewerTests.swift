@@ -91,7 +91,7 @@ import AppKit
         let file = dir.appendingPathComponent("viewer-test-\(UUID().uuidString).jpg")
         try jpeg(size: CGSize(width: 300, height: 200), orientation: nil).write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
-        let loader = MediaLoader(cacheDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("olaz-test-\(UUID().uuidString)"))
+        let loader = MediaLoader(cacheDirectory: TestTemp.root.appendingPathComponent("olaz-test-\(UUID().uuidString)"))
         let big = try #require(await loader.image(for: file, maxPixelSize: 6144, cache: false))
         #expect(big.image.size == NSSize(width: 300, height: 200))
         #expect(MediaLoader.cachedImage(for: file, maxPixelSize: 6144) == nil)
@@ -259,7 +259,7 @@ import AppKit
         data.append(contentsOf: Array("WAVEfmt ".utf8)); put32(16); put16(1); put16(1); put32(rate); put32(rate * 2); put16(2); put16(16)
         data.append(contentsOf: Array("data".utf8)); put32(samples * 2)
         data.append(Data(count: samples * 2))
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("olaz-test-\(UUID().uuidString).wav")
+        let url = TestTemp.root.appendingPathComponent("olaz-test-\(UUID().uuidString).wav")
         try data.write(to: url)
         return url
     }

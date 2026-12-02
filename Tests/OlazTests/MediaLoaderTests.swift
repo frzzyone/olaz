@@ -98,7 +98,7 @@ import Network
 
 /// Streaming mode: the body goes to a file handle instead of memory, with the same framing validation.
 @Suite struct HTTPStreamingParserTests {
-    private let temp = FileManager.default.temporaryDirectory.appendingPathComponent("sz-stream-\(UUID().uuidString).part")
+    private let temp = TestTemp.root.appendingPathComponent("sz-stream-\(UUID().uuidString).part")
 
     /// Feeds `pieces` into a sink-backed parser. Returns the response (nil if incomplete) and the file bytes.
     private func stream(_ pieces: [Data], eof: Bool = false, maxBody: Int = 1 << 20) throws -> (HTTPResponseParser.Response?, Data) {
@@ -195,7 +195,7 @@ import Network
 
     @Test func downloadFailureLeavesNoFile() async throws {
         // Unsupported URL scheme fails before any I/O; the destination must not exist afterwards.
-        let target = FileManager.default.temporaryDirectory.appendingPathComponent("sz-\(UUID().uuidString).part")
+        let target = TestTemp.root.appendingPathComponent("sz-\(UUID().uuidString).part")
         await #expect(throws: (any Error).self) {
             try await PinnedHTTPSClient.download(URL(string: "http://example.com/x")!, addresses: [], to: target)
         }
@@ -210,7 +210,7 @@ import Network
 
 @Suite struct FilesCacheTests {
     private func tempDirectory() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("sz-files-\(UUID().uuidString)")
+        let dir = TestTemp.root.appendingPathComponent("sz-files-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }
@@ -289,7 +289,7 @@ import Network
     }
 
     @Test func nonCDNHostsAreNotFetchedViaDoH() async {
-        let loader = MediaLoader(cacheDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("sz-\(UUID().uuidString)"))
+        let loader = MediaLoader(cacheDirectory: TestTemp.root.appendingPathComponent("sz-\(UUID().uuidString)"))
         await #expect(throws: MediaLoader.LoadError.self) {
             try await loader.fetchViaDoH(URL(string: "https://www.apple.com/")!)
         }
@@ -339,7 +339,7 @@ import Network
     static let zaloURL = URL(string: "https://res-zalo.zadn.vn/upload/media/2020/3/26/keyword_all_v43_26_03_todo_fix_bug_root_undefined_1585216420130_679327.json")!
 
     private func tempLoader() -> MediaLoader {
-        MediaLoader(cacheDirectory: FileManager.default.temporaryDirectory
+        MediaLoader(cacheDirectory: TestTemp.root
             .appendingPathComponent("olaz-media-test-\(UUID().uuidString)"))
     }
 

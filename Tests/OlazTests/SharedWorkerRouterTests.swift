@@ -58,7 +58,7 @@ import Testing
 
     /// The app reports both pages' ends.
     @Test func mainProcessReportsPageEnds() async throws {
-        let process = ZaloMainProcess(platform: ZaloPlatform(appVersion: "0", userData: FileManager.default.temporaryDirectory.appendingPathComponent("olaz-router-\(UUID())")))
+        let process = ZaloMainProcess(platform: ZaloPlatform(appVersion: "0", userData: TestTemp.root.appendingPathComponent("olaz-router-\(UUID())")))
         let harness = try HostHarness(files: ["index.html": "<script>window.seen={main:{}}</script>"])
         defer { harness.host.shutdown() }
         process.host = harness.host

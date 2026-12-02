@@ -104,7 +104,7 @@ import AppKit
         let padded = (json.count + 3) & ~3
         let headerPickle = u32(padded + 4) + u32(json.count) + json + Data(count: padded - json.count)
         let archive = u32(4) + u32(headerPickle.count) + headerPickle + payload
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("olaz-test-\(UUID()).asar")
+        let url = TestTemp.root.appendingPathComponent("olaz-test-\(UUID()).asar")
         try archive.write(to: url)
         return url
     }

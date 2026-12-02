@@ -6,7 +6,7 @@ import Testing
 /// Zalo's data folder and a media folder, made up. Account 1, me = "0".
 @MainActor
 private final class Scene {
-    let base = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("olaz-keeper-\(UUID())")
+    let base = TestTemp.root.resolvingSymlinksInPath().appendingPathComponent("olaz-keeper-\(UUID())")
     var data: URL { base.appendingPathComponent("data") }
     var messages: URL { data.appendingPathComponent("sqlite/_production/1/Core/Message") }
     var resource: URL { data.appendingPathComponent("ZaloPC/1/ZaloDownloads/resource") }
@@ -1283,7 +1283,7 @@ private final class Scene {
 /// Files whose data a cloud app has removed from the Mac come back when they are read, or never.
 @Suite(.serialized) @MainActor struct StreamedMediaTests {
     @Test func aFileThatDoesNotComeIsGivenUpOnAndLeftOutForAWhile() async throws {
-        let base = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("olaz-streamed-\(UUID())")
+        let base = TestTemp.root.resolvingSymlinksInPath().appendingPathComponent("olaz-streamed-\(UUID())")
         defer { try? FileManager.default.removeItem(at: base); MediaLoader.localMediaRoots = []; LocalMedia.forgetUnavailable() }
         try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         let stuck = base.appendingPathComponent("stuck.jpg"), fine = base.appendingPathComponent("fine.jpg")
@@ -1326,7 +1326,7 @@ private final class Scene {
 
 @Suite struct MediaPlaceTests {
     @Test func theSuggestionIsGoogleDriveOrDocuments() throws {
-        let home = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("olaz-home-\(UUID())")
+        let home = TestTemp.root.resolvingSymlinksInPath().appendingPathComponent("olaz-home-\(UUID())")
         defer { try? FileManager.default.removeItem(at: home) }
         #expect(MediaPlace.suggested(home: home).path == home.path + "/Documents/Zalo")
         let drive = home.appendingPathComponent("Library/CloudStorage/GoogleDrive-a@b.c")
