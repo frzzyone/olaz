@@ -91,6 +91,7 @@ final class MediaFolder: @unchecked Sendable {
     struct Faults: Sendable {
         var noClone = false
         var noExclusiveRename = false
+        var noLink = false
         var afterStep: (@Sendable (String) throws -> Void)?
         /// Treat every file as one whose data the cloud app has removed from the Mac.
         var dataless = false
@@ -187,7 +188,7 @@ final class MediaFolder: @unchecked Sendable {
         let stem = (name as NSString).deletingPathExtension, ext = (name as NSString).pathExtension
         for n in 1...99 {
             let candidate = n == 1 ? name : "\(stem) (\(n))" + (ext.isEmpty ? "" : "." + ext)
-            if try place(part, as: candidate, in: monthFD, size: info.st_size, sha: sha, input: input, date: date) {
+            if try place(part, as: candidate, in: monthFD) {
                 try faults.afterStep?("placed")
                 fsync(monthFD)
                 return Kept(path: "\(chat)/\(month)/\(candidate)", size: info.st_size, sha256: sha)
@@ -254,23 +255,25 @@ final class MediaFolder: @unchecked Sendable {
         guard fsync(fd) == 0 else { throw Self.failure(errno) }
     }
 
-    /// False when the name is taken.
-    private func place(_ part: String, as name: String, in directory: Int32, size: off_t, sha: String, input: Int32, date: Date) throws -> Bool {
+    /// False when the name is taken. The final name only ever gets the finished, checked file, so a crash leaves no part of one.
+    private func place(_ part: String, as name: String, in directory: Int32) throws -> Bool {
         if !faults.noExclusiveRename {
             if renameatx_np(directory, part, directory, name, UInt32(RENAME_EXCL)) == 0 { return true }
             if errno == EEXIST { return false }
             guard errno == ENOTSUP || errno == EINVAL else { throw Self.failure(errno) }
         }
-        // No exclusive rename here: the final name is created exclusively, and taken back if it does not become the whole file.
-        let out = openat(directory, name, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o644)
-        guard out >= 0 else { if errno == EEXIST { return false }; throw Self.failure(errno) }
-        defer { close(out) }
-        do {
-            try faults.afterStep?("exclusive")
-            try Self.copyBytes(input, size: size, to: out)
-            guard try Self.digest(out, size: size) == sha else { throw Failure.sourceChanged }
-            try finish(out, date: date)
-        } catch { unlinkat(directory, name, 0); throw error }
+        try faults.afterStep?("exclusive")
+        // No exclusive rename here: a hard link is as exclusive (the part goes with `keep`'s cleanup).
+        if !faults.noLink {
+            if linkat(directory, part, directory, name, 0) == 0 { return true }
+            if errno == EEXIST { return false }
+        }
+        // ponytail: neither (FAT, some network volumes): checked, then renamed. Only a writer of this very name, which holds the
+        // item's keyed hash, could take it in between; a lock file per folder if two writers ever share one.
+        var info = stat()
+        if fstatat(directory, name, &info, AT_SYMLINK_NOFOLLOW) == 0 { return false }
+        guard errno == ENOENT else { throw Self.failure(errno) }
+        guard renameat(directory, part, directory, name) == 0 else { throw Self.failure(errno) }
         return true
     }
 

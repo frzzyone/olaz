@@ -5,7 +5,7 @@ import Foundation
 @MainActor
 @Observable
 final class MediaKeeper {
-    enum Pause: String { case folderMissing, otherFolder, refused, noSpace, hiddenUnknown, unreadable, damaged, noDownloader }
+    enum Pause: String, CaseIterable { case folderMissing, otherFolder, refused, noSpace, hiddenUnknown, unreadable, damaged, noDownloader }
     enum Status: Equatable { case off, idle, working, paused(Pause) }
     /// What asking Zalo's client for an item came to.
     enum Fetched: Equatable, Sendable {
@@ -29,7 +29,7 @@ final class MediaKeeper {
     }
     /// Copying many files: rescued ones into the folder, or the folder's to another one.
     struct Copy: Equatable { var done = 0, total = 0, failed = 0, unlinked = 0 }
-    enum CopyProblem: Equatable { case missing, notOurs, notEmpty, noSpace, refused, incomplete }
+    enum CopyProblem: Equatable, CaseIterable { case missing, notOurs, notEmpty, noSpace, refused, incomplete }
 
     /// What the keeper needs to know of the app, asked each time.
     struct Surroundings {
@@ -63,6 +63,8 @@ final class MediaKeeper {
     @ObservationIgnored private var account: String?
     private var store: KeptMedia?
     @ObservationIgnored private var cancelled = false
+    /// A change of folder is under way: what is kept meanwhile would be linked into the wrong folder.
+    @ObservationIgnored private var changing = false
     @ObservationIgnored var freeSpace: @Sendable (URL) -> Int64 = { url in
         var info = statfs(), place = url
         while statfs(place.path, &info) != 0, place.path != "/" { place.deleteLastPathComponent() }
@@ -183,6 +185,9 @@ final class MediaKeeper {
 
     private func allowed(_ conv: String) -> Bool { surroundings.isHidden(conv) == false }
 
+    /// A chat's folder is named once: rounds wait for the name rather than name it by its hash for good.
+    private func named(_ conv: String, _ store: KeptMedia) -> Bool { surroundings.chatName(conv) != nil || store.hasChatFolder(conv) }
+
     /// The folder as it is now, or the reason it cannot be used.
     private func openFolder(_ store: KeptMedia, _ account: String) async -> MediaFolder? {
         guard let chosen = store.folder else { status = .paused(.folderMissing); return nil }
@@ -216,6 +221,7 @@ final class MediaKeeper {
         guard surroundings.isHidden("") != nil else { status = .paused(.hiddenUnknown); return }
         status = .working
         defer { if session == self.session, status == .working { status = .idle } }
+        for conv in store.unsettledChats() where surroundings.isHidden(conv) == true { store.forgetWaiting(conv: conv) }
 
         let now = surroundings.now(), began = Date.now, changed = lastListed.map { $0.addingTimeInterval(-120) }
         let data = surroundings.data
@@ -233,6 +239,7 @@ final class MediaKeeper {
         for (item, _, _) in store.waiting() {
             guard current() else { return }
             guard allowed(item.conv) else { store.forgetWaiting(conv: item.conv); continue }
+            guard named(item.conv, store) else { continue }
             guard let source = ZaloMedia.pick(item, from: found.1) ?? item.ids.lazy.compactMap({ self.localMedia.rescued(item.conv, $0, item.kind) }).first else { continue }
             do {
                 if let kept = try await keep(item, source, in: folder, store: store, session: session) { show([(item, kept)]) }
@@ -260,7 +267,7 @@ final class MediaKeeper {
                     && store.fetches(now: surroundings.now()) < Self.dailyLimit
             }
             guard may() else { return }
-            guard allowed(item.conv) else { continue }
+            guard allowed(item.conv), named(item.conv, store) else { continue }
             if !first {
                 await surroundings.sleep(.random(in: Self.pauses))
                 guard may() else { return }
@@ -336,7 +343,7 @@ final class MediaKeeper {
             let name = MediaName.file(date: item.date, mine: item.mine, document: title, hash: hash, ext: ext)
             return try folder.keep(source, chat: chat, month: name.month, name: name.name, date: item.date)
         }.value
-        guard session == self.session else { return nil }
+        guard session == self.session, !changing, store.folder?.id == folder.marker.id else { return nil }
         store.markKept(item, kept)
         return kept
     }
@@ -408,6 +415,8 @@ final class MediaKeeper {
     func change(to url: URL) async {
         guard let store, let account, copying == nil, let chosen = store.folder else { return }
         copyProblem = nil
+        changing = true
+        defer { changing = false }
         let paths = Set(store.paths().values)
         guard !paths.isEmpty else {
             do { try await turnOn(folder: url) } catch { copyProblem = Self.problem(error) ?? .refused }

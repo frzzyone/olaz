@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import Olaz
 
@@ -77,7 +78,8 @@ struct MediaFolderTests {
         #expect(files() == ["Gia đình/2023-11/a.jpg"])
     }
 
-    @Test(arguments: [MediaFolder.Faults(), .init(noClone: true), .init(noExclusiveRename: true), .init(noClone: true, noExclusiveRename: true)])
+    @Test(arguments: [MediaFolder.Faults(), .init(noClone: true), .init(noExclusiveRename: true), .init(noClone: true, noExclusiveRename: true),
+                      .init(noExclusiveRename: true, noLink: true)])
     func neverReplacesAndNeverDuplicates(_ faults: MediaFolder.Faults) throws {
         let f = try folder(faults), one = try source(3000, "one"), two = try source(3001, "two"), same = try source(3000, "same")
         let a = try f.keep(one, chat: "c", month: "2023-11", name: "a.jpg", date: date)
@@ -155,6 +157,22 @@ struct MediaFolderTests {
         #expect(try folder().keep(source(), chat: "c", month: "2023-11", name: "a.jpg", date: date).path == "c/2023-11/a.jpg")
     }
 
+    /// A crash can come at any step: whatever has a final name by then is the whole file.
+    /// 0: exclusive rename, 1: hard link, 2: neither.
+    @Test(arguments: [0, 1, 2], [false, true])
+    func aFinalNameOnlyEverHoldsTheWholeFile(_ volume: Int, _ noClone: Bool) throws {
+        let src = try source(), whole = try Data(contentsOf: src), dir = place.appendingPathComponent("c/2023-11")
+        let seen = Mutex<[String]>([])
+        let f = try folder(.init(noClone: noClone, noExclusiveRename: volume > 0, noLink: volume > 1, afterStep: { step in
+            for name in (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? [] where !MediaFolder.isPart(name) {
+                if (try? Data(contentsOf: dir.appendingPathComponent(name))) != whole { seen.withLock { $0.append("\(step): \(name)") } }
+            }
+        }))
+        _ = try f.keep(src, chat: "c", month: "2023-11", name: "a.jpg", date: date)
+        #expect(seen.withLock { $0 }.isEmpty, "\(seen.withLock { $0 })")
+        #expect(files() == ["c/2023-11/a.jpg"])
+    }
+
     @Test func leftoversOfACrashGoAndNothingElse() throws {
         let f = try folder()
         _ = try f.keep(source(), chat: "c", month: "2023-11", name: "a.jpg", date: date)
@@ -164,16 +182,13 @@ struct MediaFolderTests {
         #expect(files().count == 4 && !files().contains { MediaFolder.isPart(($0 as NSString).lastPathComponent) })
     }
 
-    @Test func aSourceThatChangesIsNotKept() throws {
-        let src = try source()
-        let f = try folder(.init(noExclusiveRename: true, afterStep: { if $0 == "exclusive" { try Data("other".utf8).write(to: src) } }))
-        #expect(throws: (any Error).self) { try f.keep(src, chat: "c", month: "2023-11", name: "a.jpg", date: date) }
-        let g = try folder(.init(noClone: true, noExclusiveRename: true, afterStep: {
-            if $0 == "exclusive" { let h = try FileHandle(forWritingTo: src); try h.seek(toOffset: 0); h.write(Data("overwritten in place".utf8)); try h.close() }
-        }))
-        _ = try source()
-        #expect(throws: MediaFolder.Failure.sourceChanged) { try g.keep(src, chat: "c", month: "2023-11", name: "a.jpg", date: date) }
-        #expect(files().isEmpty)
+    @Test(arguments: [false, true])
+    func aSourceThatChangesIsNotKept(_ noLink: Bool) throws {
+        let src = try source(), before = try Data(contentsOf: src)
+        // Changed after its copy was checked: that copy is what is kept, whole.
+        let f = try folder(.init(noExclusiveRename: true, noLink: noLink, afterStep: { if $0 == "exclusive" { try Data("other".utf8).write(to: src) } }))
+        let kept = try f.keep(src, chat: "c", month: "2023-11", name: "a.jpg", date: date)
+        #expect(try Data(contentsOf: place.appendingPathComponent(kept.path)) == before)
         #expect(throws: (any Error).self) { try folder().keep(source(0, "empty"), chat: "c", month: "2023-11", name: "e", date: date) }
         #expect(throws: (any Error).self) { try folder().keep(base, chat: "c", month: "2023-11", name: "d", date: date) }
     }

@@ -71,3 +71,17 @@ Three mistakes were found only live, because the tests faked the parts concerned
 
 The user changed the folder to one in a File Provider folder (Nextcloud) in the app. All 21,698 files (18.3 GB) were compared afterwards, byte hashes against the index and against the old folder: all match, nothing extra, no partial file. The old folder is as it was. The upload is Nextcloud's: about two files a second at first, no errors. Not seen yet: a kept file whose data is only in the cloud.
 
+
+## Review (2026-12-02, task 6.1)
+
+An independent review of writing, names and hidden chats found six defects; four are fixed, each with a test seen failing first:
+
+- Without an exclusive rename, the final name was created first and filled afterwards, so a crash could leave part of a file under it. Now the checked file gets the name by a hard link, and where links are missing too, by a rename after checking the name is free.
+- Media opened just before a change of folder could be linked to a path in the new folder that holds nothing. What is kept during a change, or for a folder no longer in use, is no longer linked; opening it again keeps it.
+- A chat whose name was not known yet (a round right after launch) got a folder named by its hash for good. Rounds now wait for the name; opened and rescued media still use the hash.
+- Failed and expired items of a chat hidden later stayed in the index and in the counts. They are removed at the next round.
+
+Listed, not fixed:
+
+- A change of folder never completes while the old folder holds files whose data a cloud app removed: they are not read, so they count as failed, and the old folder stays in use. Settings says so. Fixing it means downloading them, which needs a decision on time and space.
+- `.part` files left by a crash are not removed: `removeLeftovers` would have to list every chat and month folder, which takes long in a cloud folder. They are hidden files.
