@@ -196,7 +196,7 @@ private enum Fixture {
             let now = host.onScreen
             // A finger step moves everything by 60 points, nothing more.
             let shifts = before.compactMap { id, y in now[id].map { $0 - y } }
-            if let worst = shifts.max(by: { abs($0 - 60) < abs($1 - 60) }), abs(worst) > 1, abs(worst - 60) > 30 {   // 0: the step did not take (a slow Mac) jumps.append("step \(step): \(Int(worst))") }
+            if let worst = shifts.max(by: { abs($0 - 60) < abs($1 - 60) }), abs(worst) > 1, abs(worst - 60) > 30 { jumps.append("step \(step): \(Int(worst))") }   // 0: the step did not take (a slow Mac)
             if shifts.isEmpty, before.count > 1 { jumps.append("step \(step): nothing on screen stayed") }
         }
         NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: scroll)
