@@ -9,7 +9,7 @@ import Foundation
 @MainActor
 final class EngineLog {
     static let shared = EngineLog(directory: isTestProcess
-        ? FileManager.default.temporaryDirectory.appendingPathComponent("OlazTests-logs", isDirectory: true)
+        ? FileManager.default.temporaryDirectory.appendingPathComponent("olaz-tests-\(getpid())/logs", isDirectory: true)   // the run's own (TestTemp removes it)
         : ZaloPlatform.defaultUserData.deletingLastPathComponent().appendingPathComponent("logs", isDirectory: true))
 
     let url: URL
