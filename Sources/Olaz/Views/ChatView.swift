@@ -467,9 +467,6 @@ struct MessageList: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 0) {
-                    if loadingOlder, atTop {
-                        ProgressView().controlSize(.small).padding(.vertical, 10)
-                    }
                     ForEach(rows) { row in
                         switch row.kind {
                         case .day(let date):
@@ -492,9 +489,6 @@ struct MessageList: View {
                                 .onDisappear { frames.disappeared(m.id) }
                         }
                     }
-                    if away, loadingNewer, nearBottom {
-                        ProgressView().controlSize(.small).padding(.vertical, 10)
-                    }
                     Color.clear.frame(height: 8).id("bottom")
                 }
                 .scrollTargetLayout()
@@ -502,6 +496,13 @@ struct MessageList: View {
                 .padding(.top, 8)
                 // A chat shorter than the view sits at the bottom, by the composer: when it grows past the view, nothing moves.
                 .frame(minHeight: viewport, alignment: .bottom)
+            }
+            // Spinners float over the list: a row that comes and goes would move the messages.
+            .overlay(alignment: .top) {
+                if loadingOlder, atTop { ProgressView().controlSize(.small).padding(.vertical, 10) }
+            }
+            .overlay(alignment: .bottom) {
+                if away, loadingNewer, nearBottom { ProgressView().controlSize(.small).padding(.vertical, 10) }
             }
             // Only the initial offset is anchored; later size changes must not yank the view.
             .defaultScrollAnchor(.bottom, for: .initialOffset)

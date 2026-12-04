@@ -26,6 +26,9 @@ final class LocalMedia {
     private var kept: Index?
     @ObservationIgnored private let directory: URL
     @ObservationIgnored private var loading: Task<Void, Never>?
+    /// Whether a path stays inside its folder, resolved once rather than in every view pass; a read checks again
+    /// (`MediaLoader.isAllowedLocalFile`).
+    @ObservationIgnored private var inside: [String: Bool] = [:]
 
     init(directory: URL = ZaloPlatform.defaultUserData.deletingLastPathComponent().appendingPathComponent("local-media", isDirectory: true)) {
         self.directory = directory
@@ -72,6 +75,7 @@ final class LocalMedia {
         kept = nil      // one owner, so that the paths are not copied
         for entry in new { changed.paths[Self.key(entry.conv, entry.id, entry.kind.rawValue)] = entry.path }
         kept = changed
+        inside = [:]
     }
 
     var rescuedPathCount: Int { Set(index?.paths.values.map { $0 } ?? []).count }
@@ -99,20 +103,22 @@ final class LocalMedia {
     nonisolated static func isUnavailable(_ url: URL, now: Date = .now) -> Bool { unavailable.withLock { ($0[url.path] ?? .distantPast) > now } }
     nonisolated static func forgetUnavailable() { unavailable.withLock { $0 = [:] } }
 
-    private func setRoots() { MediaLoader.localMediaRoots = [kept?.root, index?.root].compactMap { $0 } }
+    private func setRoots() { inside = [:]; MediaLoader.localMediaRoots = [kept?.root, index?.root].compactMap { $0 } }
 
     /// The file of a message, if there is one and it still is a regular file inside its folder.
     func file(_ conversationId: String, _ messageId: String, _ kind: Kind) -> URL? {
-        Self.file(in: kept, conversationId, messageId, kind) ?? rescued(conversationId, messageId, kind)
+        file(in: kept, conversationId, messageId, kind) ?? rescued(conversationId, messageId, kind)
     }
 
-    func rescued(_ conversationId: String, _ messageId: String, _ kind: Kind) -> URL? { Self.file(in: index, conversationId, messageId, kind) }
+    func rescued(_ conversationId: String, _ messageId: String, _ kind: Kind) -> URL? { file(in: index, conversationId, messageId, kind) }
 
-    private static func file(in index: Index?, _ conversationId: String, _ messageId: String, _ kind: Kind) -> URL? {
-        guard let index, let path = index.paths[key(conversationId, messageId, kind.rawValue)] else { return nil }
+    private func file(in index: Index?, _ conversationId: String, _ messageId: String, _ kind: Kind) -> URL? {
+        guard let index, let path = index.paths[Self.key(conversationId, messageId, kind.rawValue)] else { return nil }
         let url = URL(fileURLWithPath: index.root).appendingPathComponent(path)
-        guard !isUnavailable(url), isInside(url, root: index.root),
-              (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true else { return nil }
+        guard !Self.isUnavailable(url) else { return nil }
+        let isInside = inside[url.path] ?? Self.isInside(url, root: index.root)
+        inside[url.path] = isInside
+        guard isInside, (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true else { return nil }
         return url
     }
 

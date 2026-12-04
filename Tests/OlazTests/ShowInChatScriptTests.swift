@@ -5,7 +5,7 @@ import Testing
 /// "Show in chat" in the real `chat-adapter.js`. The fake loader does what the official one was seen doing (2026-12-01): a jump
 /// replaces the list by a window around the message, a newer page is appended, and the newest replace the window again.
 @Suite struct ShowInChatScriptTests {
-    private func harness() -> ScriptHarness {
+    private func harness(_ extra: String = "") -> ScriptHarness {
         let h = ScriptHarness(prelude: """
         var posts = [], asked = [], subs = [], all = {}, gate = null, lastGate = null;
         var webkit = { messageHandlers: { zstate: { postMessage: function (s) { posts.push(JSON.parse(JSON.stringify(s))); } }, zlog: { postMessage: function () {} } } };
@@ -38,6 +38,7 @@ import Testing
         window.__zaloEachExport = function (req, visit) { [loader, typing, reactCache, { sendQueue: [], sendReaction: function () {} }, cfg, { default: { messageCache: cache } }].forEach(function (ex) { visit(ex, 'x'); }); };
         window.__zaloMsgActions = { describe: function () { return null; } };
         window.__zaloCardActions = { describe: function () { return null; } };
+        \(extra)
         var chats = function () { return posts.filter(function (p) { return p.chat; }).map(function (p) { return p.chat; }); };
         var ids = function () { var l = []; chats().forEach(function (c) { if (c.reset) l = []; l = l.filter(function (x) { return c.removed.indexOf(x) < 0; }); c.messages.forEach(function (m) { if (l.indexOf(m.id) < 0) l.push(m.id); }); }); return l; };
         var away = function () { return chats().reduce(function (a, c) { return c.away === undefined ? a : c.away; }, undefined); };
@@ -48,6 +49,12 @@ import Testing
         h.ctx.evaluateScript("asked = []")
         #expect(h.failures.isEmpty, "\(h.failures)")
         return h
+    }
+
+    /// The first draw of a chat waits a moment for its reactions (a local read), so reacted rows don't grow right after it.
+    @Test func theFirstDrawWaitsForReactions() {
+        let h = harness("var answered = -1; reactCache.getMessageReactions = function () { return new Promise(function (r) { setTimeout(function () { answered = posts.filter(function (p) { return p.chat; }).length; r({}); }, 200); }); };")
+        #expect(h.number("answered") == 0 && h.text("String(chats()[0].reset)") == "true")
     }
 
     private func jump(_ h: ScriptHarness, _ id: String, _ conv: String = "u2") -> [String: Any]? { h.run("jump", "window.__zaloChat.jump('\(conv)', '\(id)')") }

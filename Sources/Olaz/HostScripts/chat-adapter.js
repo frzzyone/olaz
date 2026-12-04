@@ -45,7 +45,7 @@
 //   { id, conversationId, senderId, senderName, senderAvatar (url|''), isMine, text,
 //     date (ms), status ('sending'|'sent'|'delivered'|'seen'|'failed'),
 //     kind: {type:'text'}
-//         | {type:'photo', url, width, height} | {type:'sticker', url} | {type:'gif', url}
+//         | {type:'photo', url, width, height} | {type:'sticker', url} | {type:'gif', url, width, height}
 //         | {type:'video', thumbnail, url, duration(s)} | {type:'voice', url, duration(s)}
 //         | {type:'file', name, size, url}
 //         | {type:'link', title, url, thumbnail, description, source}      (recommened.link, LINK_CLIENT)
@@ -527,7 +527,7 @@
       case MSG.STICKER: case MSG.STICKER_2: case MSG.STICKER_GROUP:
         return { kind: { type: 'sticker', url: o.id ? stickerURL(o.id) : '' }, text: FALLBACK.sticker };
       case MSG.GIF:
-        return { kind: { type: 'gif', url: str(o.href) || str(o.thumb) }, text: FALLBACK.gif };
+        return { kind: { type: 'gif', url: str(o.href) || str(o.thumb), width: num(p.width || o.width), height: num(p.height || o.height) }, text: FALLBACK.gif };
       case MSG.VIDEO:
         return { kind: { type: 'video', thumbnail: str(o.thumbUrl) || str(o.thumb), url: str(o.oriUrl) || str(o.href) || str(o.videoUrl), duration: seconds(p.duration || o.duration) }, text: FALLBACK.video };
       case MSG.VOICE:
@@ -846,9 +846,9 @@
   };
   const fetchReactions = (ids) => {
     const todo = ids.filter((id) => !isFakeId(id) && !reactionFetched.has(id));
-    if (!todo.length || !S.reactCache) return;
+    if (!todo.length || !S.reactCache) return null;
     todo.forEach((id) => reactionFetched.add(id));
-    Promise.resolve(S.reactCache.getMessageReactions(todo)).then((res) => {
+    return Promise.resolve(S.reactCache.getMessageReactions(todo)).then((res) => {
       if (reactionsById.size > 5000) resetReactionCache();
       const recs = [];
       const ids = [];
@@ -919,8 +919,9 @@
     chat.newest(id).finally(() => { reloading = false; });
   };
   const awayOf = (id) => { if (jumped.has(id) && atNewest(id)) jumped.delete(id); return jumped.has(id); };
-  const schedule = () => { if (!track.id || timer) return; timer = setTimeout(() => { timer = null; flush(); }, 150); };
-  const flush = () => {
+  const schedule = () => { if (!track.id || timer) return; timer = setTimeout(() => { timer = null; flush(true); }, 150); };
+  // `gathering`: called by `schedule`, so nothing waits on it; the direct calls need the rows mapped when they return.
+  const flush = (gathering) => {
     const id = track.id;
     if (!id) return;
     resolveServices();
@@ -932,6 +933,15 @@
     // An empty list while the official load is still in flight is not the truth yet; don't clear the UI.
     if (forceReset && !messages.length && openingId === id) return;
     if (!dirty && !forceReset && messages === track.lastMessages && conv.msgList === track.lastList) return;
+    if (messages !== track.reactionScan) {
+      // Reactions are fetched once per message id (`reactionFetched`): only ids not seen before cost anything.
+      track.reactionScan = messages;
+      const ids = messages.flatMap(reactionIdsOf);
+      track.serverIds = new Set(ids);
+      const fetching = fetchReactions(ids);
+      // A chat's first draw waits a moment for them (a local read), so reacted rows don't grow right after it.
+      if (fetching && forceReset && gathering) { Promise.race([fetching, sleep(300)]).then(() => { dirty = true; flush(); }); return; }
+    }
     // Everything is mapped again on an explicit refresh, and at least every FULL_MAP_MS on a tick, so what a card or a
     // name shows from state outside the message (a friend request accepted elsewhere, a renamed contact) catches up.
     const now = Date.now();
@@ -939,13 +949,6 @@
     if (all) track.fullAt = now;
     dirty = false; remap = false;
     track.lastMessages = messages; track.lastList = conv.msgList;
-    if (messages !== track.reactionScan) {
-      // Reactions are fetched once per message id (`reactionFetched`): only ids not seen before cost anything.
-      track.reactionScan = messages;
-      const ids = messages.flatMap(reactionIdsOf);
-      track.serverIds = new Set(ids);
-      fetchReactions(ids);
-    }
     const entries = mapAll(messages, id, all);
     const mapped = entries.map((e) => e.row);
     track.needsNames = mapped.some((j) => !j.isMine && (!j.senderName || !j.senderAvatar));

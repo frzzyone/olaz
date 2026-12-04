@@ -120,7 +120,7 @@ private struct ForwardPreview: View {
         switch message.kind {
         case .photo(let url, _, _): message.isE2EE ? nil : url
         case .video(let thumbnail, _, _): thumbnail
-        case .gif(let url), .sticker(let url): url
+        case .gif(let url, _, _), .sticker(let url): url
         case .link(_, _, let thumbnail, _, _): thumbnail
         default: nil
         }
