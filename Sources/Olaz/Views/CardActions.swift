@@ -352,6 +352,8 @@ struct StickerSuggestionStrip: View {
     @Environment(ZaloEngine.self) private var engine
     @Environment(\.cardActions) private var actions
     @State private var stickers: [SuggestedSticker] = []
+    /// The row is held while the list is asked for; it goes only when none came.
+    @State private var gaveUp = false
 
     var body: some View {
         Group {
@@ -374,6 +376,8 @@ struct StickerSuggestionStrip: View {
                     .padding(.horizontal, 12)
                 }
                 .frame(height: 64)
+            } else if !gaveUp {
+                Color.clear.frame(height: 64)
             }
         }
         .task(id: actions.messageId) {
@@ -384,6 +388,7 @@ struct StickerSuggestionStrip: View {
                 if attempt < 3 { try? await Task.sleep(for: .seconds(1.5)) }
                 if Task.isCancelled { return }
             }
+            gaveUp = true
         }
     }
 }

@@ -264,6 +264,31 @@ import Network
         #expect(values.quarantineProperties?["LSQuarantineAgentName"] as? String == "Olaz")
     }
 
+    /// A slow disk-cache read holds up only its own load: the loader answers others meanwhile (thumbnails no longer come one by one).
+    @Test func aSlowCacheReadDoesNotBlockTheLoader() async throws {
+        final class SlowCache: URLCache, @unchecked Sendable {
+            let entered = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
+            func waitUntilEntered() { _ = entered.wait(timeout: .now() + 3) }
+            override func cachedResponse(for request: URLRequest) -> CachedURLResponse? {
+                entered.signal()
+                _ = release.wait(timeout: .now() + 3)
+                return CachedURLResponse(response: URLResponse(url: request.url!, mimeType: nil, expectedContentLength: 1, textEncodingName: nil),
+                                         data: Data("x".utf8))
+            }
+        }
+        let dir = try tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let cache = SlowCache(memoryCapacity: 0, diskCapacity: 0)
+        let loader = MediaLoader(cacheDirectory: dir, urlCache: cache)
+        let slow = Task { try await loader.data(for: URL(string: "https://res-zalo.zadn.vn/slow.jpg")!) }
+        await Task.detached { cache.waitUntilEntered() }.value
+        let start = Date()
+        await loader.forgetFailures(for: URL(string: "https://res-zalo.zadn.vn/other.jpg")!)
+        #expect(Date().timeIntervalSince(start) < 1)
+        cache.release.signal()
+        #expect(try await slow.value == Data("x".utf8))
+    }
+
     @Test func loaderUsesInjectedDirectoryForFiles() async throws {
         let dir = try tempDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
