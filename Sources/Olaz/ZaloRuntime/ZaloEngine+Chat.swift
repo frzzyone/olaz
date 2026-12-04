@@ -157,7 +157,8 @@ extension ZaloEngine {
         let reset = chat["reset"] as? Bool ?? false
         var list = reset ? [] : (messages[convId] ?? [])
         // After a send the official list keeps only its newest 15: dropping the oldest rows would move what is on screen.
-        // ponytail: deleting the 2+ oldest loaded messages at once looks the same, and they stay until the chat is opened again.
+        // ponytail: deleting the 2+ oldest loaded messages at once looks the same, and they stay until the chat is opened again;
+        // so does a recall of a kept row (the official list no longer holds it). Recalls are mostly of recent messages.
         let trimmed = !(chat["away"] as? Bool ?? awayFromNewest.contains(convId)) && removed.count > 1 && removed.count < list.count && list.prefix(removed.count).allSatisfy { removed.contains($0.id) }
         if !removed.isEmpty, !trimmed { list.removeAll { removed.contains($0.id) } }
         var index = list.enumerated().reduce(into: [String: Int]()) { $0[$1.element.id] = $1.offset }

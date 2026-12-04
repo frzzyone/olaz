@@ -138,6 +138,9 @@ struct ChatView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { markReadIfNeeded(last: engine.messages[id]?.last, newIncomingOnly: false) }
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            markReadIfNeeded(last: engine.messages[id]?.last, newIncomingOnly: false)
+        }
         // ⌘R: reply to the newest incoming message.
         .onChange(of: shell.replyTick) { _, _ in
             if let newest = engine.messages[id]?.last(where: { !$0.isMine && !$0.kind.isStandalone && $0.kind != .recalled }) { reply(newest) }
@@ -179,9 +182,15 @@ struct ChatView: View {
 
     /// Marks read only when there is something unread: `unread > 0`, or an incoming
     /// last message whose id has not been marked yet. Avoids redundant server round trips.
+    /// Read means seen: on macOS a visible window stays `.active` behind another app, where nobody reads it.
+    static func mayMarkRead(scene: ScenePhase, appActive: Bool, open: Bool, away: Bool) -> Bool {
+        scene == .active && appActive && open && !away
+    }
+
     private func markReadIfNeeded(last: ChatMessage?, newIncomingOnly: Bool) {
         // Away from the newest, what is unread is not on screen.
-        guard scenePhase == .active, engine.openConversationId == id, !engine.awayFromNewest.contains(id) else { return }
+        guard Self.mayMarkRead(scene: scenePhase, appActive: NSApp.isActive, open: engine.openConversationId == id,
+                               away: engine.awayFromNewest.contains(id)) else { return }
         if let last, !last.isMine, last.id != lastMarkedId, newIncomingOnly || conversation.unread > 0 {
             lastMarkedId = last.id
             engine.markRead(id)
