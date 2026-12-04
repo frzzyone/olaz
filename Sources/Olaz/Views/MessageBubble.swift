@@ -84,8 +84,10 @@ enum ChatFormat {
     /// Mentions of me (or everyone) get a subtle background.
     static func mentioned(_ s: String, mentions: [Mention], mine: Bool, myId: String?,
                           size: CGFloat = 14, accent: Color = ZaloTheme.blue) -> AttributedString {
+        guard !mentions.isEmpty else { return linkified(s, mine: mine) }
+        let key = "@\(mine)|\(myId ?? "")|\(size)|\(accent)|\(mentions)|\(s)" as NSString
+        if let hit = linkCache.object(forKey: key) { return hit.value }
         var out = linkified(s, mine: mine)
-        guard !mentions.isEmpty else { return out }
         let ns = s as NSString
         for mention in mentions {
             guard mention.pos >= 0, mention.len > 1, mention.pos + mention.len <= ns.length,
@@ -106,6 +108,7 @@ enum ChatFormat {
                 out[range].underlineStyle = nil
             }
         }
+        linkCache.setObject(Box(out), forKey: key)
         return out
     }
 }
@@ -440,12 +443,15 @@ struct MessageRow: View {
                           encrypted: message.isE2EE || url?.query?.contains("e2esession") == true)
                 caption
             }
-        case .gif(let url):
+        case .gif(let url, let w, let h):
+            // Sized before it loads (from the message, else 4:3), so the row doesn't grow when it does.
+            let scale = w > 0 && h > 0 ? min(260 / CGFloat(w), 260 / CGFloat(h), 1.5) : 0
             RemoteImage(url: url, contentMode: .fit, maxPixelSize: 560, animated: true) { mediaPlaceholder }
                 .onFailure { reason, retry in
                     MediaFailureView(failure: reason, subject: .photo, retry: retry).frame(width: 200, height: 150)
                 }
-                .frame(maxWidth: 260, maxHeight: 260)
+                .chatMediaBox(scale > 0 ? CGSize(width: max(80, CGFloat(w) * scale), height: max(60, CGFloat(h) * scale))
+                                        : CGSize(width: 260, height: 195), fixed: false)
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .overlay(alignment: .bottomLeading) {
                     Text("GIF").font(.system(size: 10, weight: .bold)).foregroundStyle(.white)

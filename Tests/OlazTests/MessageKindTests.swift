@@ -111,6 +111,7 @@ import Foundation
         #expect(clampedInt(.nan) == 0 && clampedInt(.infinity) == 0)
         #expect(clampedInt64(1e300) == 9_000_000_000_000_000)
         #expect(try kind(#"{"type":"call","video":false,"missed":false,"duration":1e300}"#) == .call(video: false, missed: false, duration: 9_000_000_000_000_000))
+        guard case .gif(_, 480, 270) = try kind(#"{"type":"gif","url":"","width":480,"height":270}"#) else { Issue.record("gif size"); return }
         guard case .photo(_, let w, let h) = try kind(#"{"type":"photo","url":"","width":1e300,"height":-1e300}"#) else { return }
         #expect(w > 0 && h < 0)
         guard case .file(_, let size, _) = try kind(#"{"type":"file","name":"f","size":1e300,"url":""}"#) else { return }

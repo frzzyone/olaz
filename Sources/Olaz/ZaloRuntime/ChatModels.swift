@@ -195,7 +195,7 @@ struct ChatMessage: Identifiable, Equatable, Sendable {
         case text
         case photo(url: URL?, width: Int, height: Int)
         case sticker(url: URL?)
-        case gif(url: URL?)
+        case gif(url: URL?, width: Int, height: Int)
         case video(thumbnail: URL?, duration: Int, url: URL? = nil)
         case voice(url: URL?, duration: Int)
         case file(name: String, size: Int64, url: URL?)
@@ -731,7 +731,7 @@ extension ChatMessage.Kind {
         case "text": self = .text
         case "photo": self = .photo(url: url(json["url"]), width: clampedInt(number("width")), height: clampedInt(number("height")))
         case "sticker": self = .sticker(url: url(json["url"]))
-        case "gif": self = .gif(url: url(json["url"]))
+        case "gif": self = .gif(url: url(json["url"]), width: clampedInt(number("width")), height: clampedInt(number("height")))
         case "video": self = .video(thumbnail: url(json["thumbnail"]), duration: clampedInt(number("duration")), url: url(json["url"]))
         case "voice": self = .voice(url: url(json["url"]), duration: clampedInt(number("duration")))
         case "file": self = .file(name: text("name"), size: clampedInt64(number("size")), url: url(json["url"]))
