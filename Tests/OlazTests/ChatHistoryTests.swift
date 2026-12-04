@@ -46,6 +46,24 @@ import Testing
         #expect(frames.place(in: ["gone"]) == nil)
     }
 
+    /// Which rows are on screen comes from the rows' own appear / disappear (the scroll view's report of visible targets is
+    /// empty or stale right when a page lands). The lazy stack can show a row again before the old one says it is gone.
+    @Test func rowsOnScreenAreTheOnesThatAppeared() {
+        let frames = RowFrames()
+        frames.moved(top: 0, content: 2000, visible: 500, fromBottom: 1500)
+        frames.set("a", CGRect(x: 0, y: 50, width: 100, height: 40))
+        frames.set("b", CGRect(x: 0, y: 90, width: 100, height: 40))
+        frames.appeared("a"); frames.appeared("b")
+        #expect(frames.place(in: ["a", "b"])?.id == "a")
+        frames.appeared("a"); frames.disappeared("a")   // back before the old one left
+        #expect(frames.place(in: ["a", "b"])?.id == "a")
+        frames.disappeared("a")
+        #expect(frames.place(in: ["a", "b"])?.id == "b")
+        frames.disappeared("b"); frames.disappeared("b")
+        frames.appeared("b")
+        #expect(frames.place(in: ["a", "b"])?.id == "b", "one appear after extra disappears is on screen")
+    }
+
     @Test func requestsNeedRoomAndOneAtATime() {
         func may(_ inBand: Bool = true, more: Bool = true, loading: Bool = false, held: Int = 0, count: Int = 5, unattended: Int = 0) -> Bool {
             ChatHistory.mayRequest(inBand: inBand, hasMore: more, loading: loading, held: held, count: count, unattended: unattended)

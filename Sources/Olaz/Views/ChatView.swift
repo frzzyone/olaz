@@ -355,9 +355,20 @@ enum ChatHistory {
 /// Where the rows on screen are. Not observed: it changes with every scrolled frame.
 @MainActor final class RowFrames {
     private var rows: [String: CGRect] = [:]
-    /// The rows the scroll view reports as visible. A row that is gone leaves its last frame behind (its `onDisappear` can
-    /// come after it is back, too), so the frames alone do not tell.
+    /// The rows in the lazy stack now, from their own appear / disappear: a row that is gone leaves its last frame behind, so
+    /// the frames alone do not tell. Counted, since a row can appear again before the old one says it is gone. (The scroll
+    /// view's report of visible targets was empty or stale right when an older page landed: the view then jumped.)
     var ids: Set<String> = []
+    private var appearances: [String: Int] = [:]
+    func appeared(_ id: String) {
+        appearances[id, default: 0] += 1
+        ids.insert(id)
+    }
+    func disappeared(_ id: String) {
+        let left = (appearances[id] ?? 0) - 1
+        appearances[id] = left > 0 ? left : nil
+        if left <= 0 { ids.remove(id) }
+    }
     private(set) var top: CGFloat = 0
     private(set) var content: CGFloat = 0
     /// The height between the bars above and below the list, which is what `frame(in: .scrollView)` and `scrollTo` go by.
@@ -371,6 +382,12 @@ enum ChatHistory {
     func moved(top: CGFloat, content: CGFloat, visible: CGFloat, fromBottom: CGFloat) {
         (self.top, self.content, self.visible, self.fromBottom) = (top, content, visible, fromBottom)
         if rows.count > 300 { rows = rows.filter { ids.contains($0.key) } }
+    }
+
+    /// For the log: what the visible rows looked like when none had its top on screen (numbers only).
+    var described: String {
+        let seen = rows.filter { ids.contains($0.key) }.values.map { "\(Int($0.minY))+\(Int($0.height))" }.sorted()
+        return "visible \(ids.count) (\(seen.count) measured: \(seen.prefix(6).joined(separator: " "))), view \(Int(visible)), top \(Int(top))"
     }
 
     /// The rows whose top is on screen.
@@ -454,6 +471,8 @@ struct MessageList: View {
                                        onReply: onReply,
                                        onReact: { emoji, msg in engine.react(emoji, to: msg.id, in: id) })
                                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .scrollView) } action: { frames.set(m.id, $0) }
+                                .onAppear { frames.appeared(m.id) }
+                                .onDisappear { frames.disappeared(m.id) }
                         }
                     }
                     if away, loadingNewer, nearBottom {
@@ -470,7 +489,6 @@ struct MessageList: View {
             // Only the initial offset is anchored; later size changes must not yank the view.
             .defaultScrollAnchor(.bottom, for: .initialOffset)
             .scrollPosition(id: $topId, anchor: .top)
-            .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.01) { frames.ids = Set($0) }
             .scrollEdgeEffectStyle(.hard, for: .top)
             .scrollEdgeEffectStyle(.soft, for: .bottom)
             .onScrollGeometryChange(for: Metrics.self) { geo in
@@ -538,7 +556,7 @@ struct MessageList: View {
                     proxy.scrollTo(row.id, anchor: anchor)
                     checkPlace(row.id, row.frame.minY)
                 } else {
-                    EngineLog.shared.write("chat older shown without a row on screen: kept by \(topId == nil ? "the old first message" : "the top row")")
+                    EngineLog.shared.write("chat older shown without a row on screen: kept by \(topId == nil ? "the old first message" : "the top row"); \(frames.described), moving \(moving)")
                     let target = ChatRow.restoreTarget(topId, fallback: old, in: rows)
                     topId = target
                     proxy.scrollTo(target, anchor: .top)
@@ -595,7 +613,7 @@ struct MessageList: View {
             if let now = frames.onScreen[row]?.minY {
                 if abs(now - y) > 40 { EngineLog.shared.write("chat older shown: the row on screen moved \(Int(now - y)) pt") }
             } else if !frames.ids.contains(row) {
-                EngineLog.shared.write("chat older shown: the row on screen went off screen")
+                EngineLog.shared.write("chat older shown: the row on screen went off screen; \(frames.described)")
             }
         }
     }
