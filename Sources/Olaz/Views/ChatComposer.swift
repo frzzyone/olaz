@@ -11,12 +11,13 @@ struct ChatComposer: View {
     @Binding var draft: String
     @Binding var mentions: [Mention]
     @Binding var replyTo: ChatMessage?
-    let typingName: String?
     let focusTick: Int
     let send: () -> Void
     let sendLike: () -> Void
 
     @Environment(ZaloEngine.self) private var engine
+    /// Called with what is in the composer whenever it changes (kept for the next visit).
+    var keep: (ComposerDraft) -> Void = { _ in }
     @AppStorage(OlazPrefs.accent) private var accentStored = OlazAccent.blue.rawValue
     @Namespace private var glassNamespace
     @State private var textHeight: CGFloat = ComposerTextView.lineHeight
@@ -46,18 +47,6 @@ struct ChatComposer: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            if let typingName {
-                HStack(spacing: 6) {
-                    Image(systemName: "ellipsis.bubble").symbolEffect(.pulse)
-                    Text("\(typingName) đang soạn tin…")
-                }
-                .font(.system(size: 11.5))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 11).padding(.vertical, 4)
-                .glassEffect(.regular, in: Capsule())
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .transition(.opacity)
-            }
             if let replyTo {
                 HStack(spacing: 8) {
                     Rectangle().fill(.tint).frame(width: 2.5)
@@ -100,12 +89,18 @@ struct ChatComposer: View {
         .padding(.horizontal, 16)
         .padding(.top, 8)
         .padding(.bottom, 12)
+        // Floats above the composer: the bar keeps its height, so the chat does not move when someone starts or stops typing.
+        .overlay(alignment: .topLeading) {
+            TypingChip(conversationId: conversationId)
+                .padding(.leading, 16)
+                .alignmentGuide(.top) { $0[.bottom] }
+        }
         .animation(.snappy(duration: 0.18), value: suggestionsOpen)
         .animation(.snappy(duration: 0.18), value: stickerStripOpen)
         .animation(.snappy(duration: 0.18), value: replyTo?.id)
-        .animation(.snappy(duration: 0.18), value: typingName)
         .onAppear { ComposerTextView.accent = NSColor(ChatPalette.accent(accentStored)) }
         .onChange(of: accentStored) { _, now in ComposerTextView.accent = NSColor(ChatPalette.accent(now)) }
+        .onChange(of: ComposerDraft(text: draft, mentions: mentions, replyTo: replyTo)) { _, now in keep(now) }
         .task(id: query) { await loadCandidates() }
         .task(id: draft) { await loadStickerSuggestions() }
         .onChange(of: draft) { _, _ in typingStickers.dismissed = false }
@@ -759,5 +754,29 @@ struct ComposerTextView: NSViewRepresentable {
             super.setFrameSize(newSize)
             if changed { DispatchQueue.main.async { [weak self] in self?.onWidthChange?() } }
         }
+    }
+}
+
+/// "… đang soạn tin…" above the composer. On its own: `engine.typing` changes with every chat's typing.
+private struct TypingChip: View {
+    let conversationId: String
+    @Environment(ZaloEngine.self) private var engine
+
+    var body: some View {
+        let name = engine.typing[conversationId]
+        ZStack {
+            if let name {
+                HStack(spacing: 6) {
+                    Image(systemName: "ellipsis.bubble").symbolEffect(.pulse)
+                    Text("\(name) đang soạn tin…")
+                }
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 11).padding(.vertical, 4)
+                .glassEffect(.regular, in: Capsule())
+                .transition(.opacity)
+            }
+        }
+        .animation(.snappy(duration: 0.18), value: name)
     }
 }

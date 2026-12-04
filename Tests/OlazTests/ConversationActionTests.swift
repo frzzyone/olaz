@@ -713,3 +713,19 @@ import JavaScriptCore
         #expect(!ChatView.mayMarkRead(scene: .active, appActive: true, open: true, away: true))
     }
 }
+
+@Suite @MainActor struct TypingRedrawTests {
+    /// The official manager says "typing" again and again: only a change is written, since every reader of every chat redraws on a write.
+    @Test func typingAgainChangesNothing() {
+        let engine = ZaloEngine()
+        func typing(_ name: String) { engine.handleChat(state: ["typing": ["convId": "c1", "name": name]]) }
+        typing("An")
+        final class Count: @unchecked Sendable { var n = 0 }
+        let writes = Count()
+        withObservationTracking { _ = engine.typing } onChange: { writes.n += 1 }
+        typing("An")
+        #expect(writes.n == 0)
+        typing("Bình")
+        #expect(writes.n == 1 && engine.typing["c1"] == "Bình")
+    }
+}

@@ -196,7 +196,7 @@ extension ZaloEngine {
     private func showTyping(_ name: String, in convId: String) {
         let trimmed = name.trimmingCharacters(in: .whitespaces)
         if trimmed.isEmpty { clearTyping(convId); return }
-        typing[convId] = trimmed
+        if typing[convId] != trimmed { typing[convId] = trimmed }   // every reader of every chat redraws on a write
         ChatTypingClock.tasks[convId]?.cancel()
         ChatTypingClock.tasks[convId] = Task { [weak self] in
             try? await Task.sleep(for: .seconds(5))
@@ -208,7 +208,7 @@ extension ZaloEngine {
     private func clearTyping(_ convId: String) {
         ChatTypingClock.tasks[convId]?.cancel()
         ChatTypingClock.tasks[convId] = nil
-        typing[convId] = nil
+        if typing[convId] != nil { typing[convId] = nil }
     }
 
     private static func chatMessage(_ json: [String: Any], fallbackConversation: String) -> ChatMessage? {

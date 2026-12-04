@@ -211,7 +211,8 @@ struct MessageRow: View {
             }
             VStack(alignment: mine ? .trailing : .leading, spacing: 2) {
                 if showsName {
-                    Text(message.senderName)
+                    // A name that comes later (looked up again for a while) takes the line it will need already.
+                    Text(message.senderName.isEmpty ? " " : message.senderName)
                         .font(.system(size: 11.5, weight: .medium))
                         .foregroundStyle(.secondary)
                         .legibleOnWallpaper(hasWallpaper)
