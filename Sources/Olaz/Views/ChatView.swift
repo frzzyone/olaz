@@ -425,6 +425,8 @@ struct MessageList: View {
     @State private var atTop = false
     @State private var nearBottom = true
     @State private var lastContentHeight: CGFloat = 0
+    /// The height between the bars above and below the list.
+    @State private var viewport: CGFloat = 0
     @State private var loadingOlder = false
     @State private var olderTask: Task<Void, Never>?
     @State private var topId: String?
@@ -484,6 +486,8 @@ struct MessageList: View {
                 .scrollTargetLayout()
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
+                // A chat shorter than the view sits at the bottom, by the composer: when it grows past the view, nothing moves.
+                .frame(minHeight: viewport, alignment: .bottom)
             }
             // Only the initial offset is anchored; later size changes must not yank the view.
             .defaultScrollAnchor(.bottom, for: .initialOffset)
@@ -507,6 +511,7 @@ struct MessageList: View {
                     if abs(m.content - frames.content) < 1 { unattended = 0 }
                 }
                 frames.moved(top: m.top, content: m.content, visible: m.visible - m.insets, fromBottom: m.fromBottom)
+                if abs(viewport - (m.visible - m.insets)) >= 1 { viewport = max(0, m.visible - m.insets) }
                 if band != inBand { inBand = band }
                 let newer = ChatHistory.wantsNewer(fromBottom: m.fromBottom, visible: m.visible)
                 if newer != inNewerBand { inNewerBand = newer }

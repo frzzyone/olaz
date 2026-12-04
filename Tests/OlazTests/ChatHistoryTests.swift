@@ -247,6 +247,45 @@ private enum Fixture {
         }
     }
 
+    /// As seen live: rows that went in above get their real height a moment later (a photo, a sticker). What is on screen stays.
+    @Test(arguments: [false, true])
+    func rowsAboveThatGrowMoveNothing(_ atNewest: Bool) async throws {
+        let host = Host()
+        await host.settle(800)
+        if !atNewest { await host.up(1800); await host.settle(200) }
+        host.land(15)
+        await host.settle(100)
+        let before = host.onScreen
+        try #require(before.count > 1)
+        // The page's messages grow, as their photos come.
+        for n in (host.engine.messages["c1"] ?? []).prefix(15).indices {
+            var m = host.engine.messages["c1"]![n]
+            m.text += String(repeating: "\nmột dòng nữa", count: 6)
+            host.engine.messages["c1"]![n] = m
+        }
+        await host.settle(800)
+        let now = host.onScreen
+        let shifts = before.compactMap { id, y in now[id].map { $0 - y } }
+        #expect(shifts.count == before.count && (shifts.map(abs).max() ?? 999) < 2, "\(shifts.map { Int($0) })")
+    }
+
+    /// As seen live on opening a chat: its newest messages do not fill the view, and the first page makes it taller than the view.
+    /// The messages that were there stay where they were, at the bottom.
+    @Test(arguments: [2, 4])
+    func aShortChatThatGrowsPastTheViewMovesNothing(_ count: Int) async throws {
+        let host = Host(count: count)
+        await host.settle(800)
+        let before = host.onScreen
+        try #require(host.frames.content <= host.frames.visible + 1, "\(Int(host.frames.content)) \(Int(host.frames.visible)) \(before.values.sorted().map { Int($0) })")
+        host.land(15)
+        await host.settle(800)
+        try #require(host.frames.content > host.frames.visible + 120)
+        let now = host.onScreen
+        let shifts = before.compactMap { id, y in now[id].map { $0 - y } }
+        // Up to a day separator or a sender's name that moves with older messages above (time zones differ); the jump was 57 to 273.
+        #expect(shifts.count == before.count && (shifts.map(abs).max() ?? 999) < 20, "\(shifts.map { Int($0) }) of \(before.count); before \(before.values.sorted().map { Int($0) }) now \(now.filter { before[$0.key] != nil }.values.sorted().map { Int($0) }) visible \(Int(host.frames.visible)) top \(Int(host.frames.top)) fromBottom \(Int(host.frames.fromBottom))")
+    }
+
     @Test func pagesStopWhenNobodyScrolls() async {
         let host = Host(count: 30)
         await host.settle(800)
