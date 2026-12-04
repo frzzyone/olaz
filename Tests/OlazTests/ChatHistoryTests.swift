@@ -46,6 +46,36 @@ import Testing
         #expect(frames.place(in: ["gone"]) == nil)
     }
 
+    /// Which rows are on screen comes from the rows' own appear / disappear (the scroll view's report of visible targets is
+    /// empty or stale right when a page lands). The lazy stack can show a row again before the old one says it is gone.
+    @Test func rowsOnScreenAreTheOnesThatAppeared() {
+        let frames = RowFrames()
+        frames.moved(top: 0, content: 2000, visible: 500, fromBottom: 1500)
+        frames.set("a", CGRect(x: 0, y: 50, width: 100, height: 40))
+        frames.set("b", CGRect(x: 0, y: 90, width: 100, height: 40))
+        frames.appeared("a"); frames.appeared("b")
+        #expect(frames.place(in: ["a", "b"])?.id == "a")
+        frames.appeared("a"); frames.disappeared("a")   // back before the old one left
+        #expect(frames.place(in: ["a", "b"])?.id == "a")
+        frames.disappeared("a")
+        #expect(frames.place(in: ["a", "b"])?.id == "b")
+        frames.disappeared("b"); frames.disappeared("b")
+        frames.appeared("b")
+        #expect(frames.place(in: ["a", "b"])?.id == "b", "one appear after extra disappears is on screen")
+    }
+
+    /// After older messages are put in, the row kept in place goes back if rows measured above move it, for a short while only.
+    @Test func theKeptRowGoesBackForAWhile() {
+        let frames = RowFrames()
+        let now = Date.now
+        frames.pin = ("a", 100, now.addingTimeInterval(0.6))
+        #expect(frames.drift(of: "a", CGRect(x: 0, y: 100.5, width: 10, height: 40), now: now) == nil, "where it was kept")
+        #expect(frames.drift(of: "b", CGRect(x: 0, y: 300, width: 10, height: 40), now: now) == nil, "another row")
+        #expect(frames.drift(of: "a", CGRect(x: 0, y: 302, width: 10, height: 40), now: now) == 100)
+        #expect(frames.drift(of: "a", CGRect(x: 0, y: 302, width: 10, height: 40), now: now.addingTimeInterval(1)) == nil)
+        #expect(frames.pin == nil, "over")
+    }
+
     @Test func requestsNeedRoomAndOneAtATime() {
         func may(_ inBand: Bool = true, more: Bool = true, loading: Bool = false, held: Int = 0, count: Int = 5, unattended: Int = 0) -> Bool {
             ChatHistory.mayRequest(inBand: inBand, hasMore: more, loading: loading, held: held, count: count, unattended: unattended)

@@ -355,9 +355,20 @@ enum ChatHistory {
 /// Where the rows on screen are. Not observed: it changes with every scrolled frame.
 @MainActor final class RowFrames {
     private var rows: [String: CGRect] = [:]
-    /// The rows the scroll view reports as visible. A row that is gone leaves its last frame behind (its `onDisappear` can
-    /// come after it is back, too), so the frames alone do not tell.
+    /// The rows in the lazy stack now, from their own appear / disappear: a row that is gone leaves its last frame behind, so
+    /// the frames alone do not tell. Counted, since a row can appear again before the old one says it is gone. (The scroll
+    /// view's report of visible targets was empty or stale right when an older page landed: the view then jumped.)
     var ids: Set<String> = []
+    private var appearances: [String: Int] = [:]
+    func appeared(_ id: String) {
+        appearances[id, default: 0] += 1
+        ids.insert(id)
+    }
+    func disappeared(_ id: String) {
+        let left = (appearances[id] ?? 0) - 1
+        appearances[id] = left > 0 ? left : nil
+        if left <= 0 { ids.remove(id) }
+    }
     private(set) var top: CGFloat = 0
     private(set) var content: CGFloat = 0
     /// The height between the bars above and below the list, which is what `frame(in: .scrollView)` and `scrollTo` go by.
@@ -365,12 +376,28 @@ enum ChatHistory {
     private(set) var fromBottom: CGFloat = 0
     /// When older messages were last put into the list: the scrolling that follows is not the reader's.
     var shownAt = Date.distantPast
+    /// The row kept in place after older messages were put in, where it has to stay, until when: the rows put in above are
+    /// measured after it was placed, and moved it by up to a few hundred points.
+    var pin: (id: String, y: CGFloat, until: Date)?
+
+    /// Where the pinned row has to go back to, when this frame of it is not where it was kept.
+    func drift(of id: String, _ frame: CGRect, now: Date = .now) -> CGFloat? {
+        guard let pin, pin.id == id else { return nil }
+        guard now < pin.until else { self.pin = nil; return nil }
+        return abs(frame.minY - pin.y) > 1 ? pin.y : nil
+    }
 
     func set(_ id: String, _ frame: CGRect) { rows[id] = frame }
 
     func moved(top: CGFloat, content: CGFloat, visible: CGFloat, fromBottom: CGFloat) {
         (self.top, self.content, self.visible, self.fromBottom) = (top, content, visible, fromBottom)
         if rows.count > 300 { rows = rows.filter { ids.contains($0.key) } }
+    }
+
+    /// For the log: what the visible rows looked like when none had its top on screen (numbers only).
+    var described: String {
+        let seen = rows.filter { ids.contains($0.key) }.values.map { "\(Int($0.minY))+\(Int($0.height))" }.sorted()
+        return "visible \(ids.count) (\(seen.count) measured: \(seen.prefix(6).joined(separator: " "))), view \(Int(visible)), top \(Int(top))"
     }
 
     /// The rows whose top is on screen.
@@ -453,7 +480,16 @@ struct MessageList: View {
                                        isNewest: m.id == newestId,
                                        onReply: onReply,
                                        onReact: { emoji, msg in engine.react(emoji, to: msg.id, in: id) })
-                                .onGeometryChange(for: CGRect.self) { $0.frame(in: .scrollView) } action: { frames.set(m.id, $0) }
+                                .onGeometryChange(for: CGRect.self) { $0.frame(in: .scrollView) } action: { frame in
+                                    frames.set(m.id, frame)
+                                    // Moved by rows measured above it, not by the reader: back where it was kept, in the same frame.
+                                    if !moving, let y = frames.drift(of: m.id, frame),
+                                       let anchor = ChatHistory.anchor(y: y, height: frame.height, visible: frames.visible) {
+                                        proxy.scrollTo(m.id, anchor: anchor)
+                                    }
+                                }
+                                .onAppear { frames.appeared(m.id) }
+                                .onDisappear { frames.disappeared(m.id) }
                         }
                     }
                     if away, loadingNewer, nearBottom {
@@ -470,7 +506,6 @@ struct MessageList: View {
             // Only the initial offset is anchored; later size changes must not yank the view.
             .defaultScrollAnchor(.bottom, for: .initialOffset)
             .scrollPosition(id: $topId, anchor: .top)
-            .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.01) { frames.ids = Set($0) }
             .scrollEdgeEffectStyle(.hard, for: .top)
             .scrollEdgeEffectStyle(.soft, for: .bottom)
             .onScrollGeometryChange(for: Metrics.self) { geo in
@@ -503,7 +538,7 @@ struct MessageList: View {
             }
             .onScrollPhaseChange { _, phase in
                 moving = phase != .idle
-                if phase == .interacting { unattended = 0; newerEnded = false }
+                if phase == .interacting { unattended = 0; newerEnded = false; frames.pin = nil }
                 if !moving { showOlder() }
                 maybeLoadOlder()
                 maybeLoadNewer()
@@ -536,9 +571,11 @@ struct MessageList: View {
                 if let row = frames.place(in: Set(msgs.map(\.id))),
                    let anchor = ChatHistory.anchor(y: row.frame.minY, height: row.frame.height, visible: frames.visible) {
                     proxy.scrollTo(row.id, anchor: anchor)
+                    // Not at the newest: the bottom keeps its place there (on macOS 27 the pin then moved it by a few points).
+                    if !nearBottom { frames.pin = (row.id, row.frame.minY, Date.now.addingTimeInterval(0.6)) }
                     checkPlace(row.id, row.frame.minY)
                 } else {
-                    EngineLog.shared.write("chat older shown without a row on screen: kept by \(topId == nil ? "the old first message" : "the top row")")
+                    EngineLog.shared.write("chat older shown without a row on screen: kept by \(topId == nil ? "the old first message" : "the top row"); \(frames.described), moving \(moving)")
                     let target = ChatRow.restoreTarget(topId, fallback: old, in: rows)
                     topId = target
                     proxy.scrollTo(target, anchor: .top)
@@ -595,7 +632,7 @@ struct MessageList: View {
             if let now = frames.onScreen[row]?.minY {
                 if abs(now - y) > 40 { EngineLog.shared.write("chat older shown: the row on screen moved \(Int(now - y)) pt") }
             } else if !frames.ids.contains(row) {
-                EngineLog.shared.write("chat older shown: the row on screen went off screen")
+                EngineLog.shared.write("chat older shown: the row on screen went off screen; \(frames.described)")
             }
         }
     }
