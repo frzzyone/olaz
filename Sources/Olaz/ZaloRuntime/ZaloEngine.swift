@@ -270,6 +270,7 @@ final class ZaloEngine {
         let log = EngineLog.shared
         MediaDiagnostics.setSink { line in Task { @MainActor in EngineLog.shared.write(line) } }
         log.write("engine start — Zalo \(install.version), session cookie: \(mainProcess.hasSession)")
+        HookGuard.check(install.asar, version: install.version) { line in Task { @MainActor in EngineLog.shared.write(line) } }
         // In full for Settings ▸ Engine (memory only); on disk only what `ConsoleHandler.diagnostic` lets through.
         host.onConsole = { [weak self] line in self?.log(line) }
         host.onDiagnostic = { log.write("console " + String($0.prefix(300))) }
