@@ -77,15 +77,17 @@ struct ConversationListColumn: View {
             return (shell.unlockedHiddenIds ?? []).compactMap { id in all.first { $0.id == id } }.map(ListItem.conversation)
         }
         // Hidden chats are removed in every mode (the controller may still list one right after a local hide).
-        let visible = all.filter { !engine.conversationActions.isHidden($0.id) }
-        guard extras.loaded else { return visible.map(ListItem.conversation) }
-        let byId = Dictionary(visible.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        guard extras.loaded else { return all.filter { !engine.conversationActions.isHidden($0.id) }.map(ListItem.conversation) }
+        // The engine's own index (`all` above keeps this view on the list's changes).
+        func byId(_ id: String) -> ZaloEngine.ConversationSummary? {
+            engine.conversationActions.isHidden(id) ? nil : engine.conversationIndex[id]
+        }
         if destination == .strangers {
-            return extras.strangerFolderIds.compactMap { byId[$0] }.map(ListItem.conversation)
+            return extras.strangerFolderIds.compactMap(byId).map(ListItem.conversation)
         }
         return extras.listIds.compactMap { id -> ListItem? in
             if id == ConversationExtras.strangerBoxId { return extras.strangerBox.chats > 0 ? .strangerBox : nil }
-            return byId[id].map(ListItem.conversation)
+            return byId(id).map(ListItem.conversation)
         }
     }
 

@@ -71,7 +71,7 @@ final class ZaloEngine {
     private(set) var phase: Phase = .starting
     private(set) var conversations: [ConversationSummary] = []
     /// `conversations` by id: the adapter posts only the rows that changed (`reset` replaces everything).
-    @ObservationIgnored private var conversationIndex: [String: ConversationSummary] = [:]
+    @ObservationIgnored private(set) var conversationIndex: [String: ConversationSummary] = [:]
     private(set) var profile: Profile?
     /// Media of this account that is already on this Mac (LocalMedia.swift).
     @ObservationIgnored let localMedia: LocalMedia
@@ -589,14 +589,35 @@ final class ZaloEngine {
     private func mergeConversations(_ state: [String: Any]) {
         let rows = (state["conversations"] as? [[String: Any]] ?? []).compactMap(Self.conversation)
         let reset = state["reset"] as? Bool ?? (state["removed"] == nil)
-        let removed = state["removed"] as? [String] ?? []
+        let removed = (state["removed"] as? [String] ?? []).filter { conversationIndex[$0] != nil }
+        if !reset, removed.isEmpty {
+            let changed = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { $1 }).filter { conversationIndex[$0.key] != $0.value }
+            guard !changed.isEmpty else { return }
+            if let list = Self.patched(conversations, old: conversationIndex, changed: changed) {
+                conversationIndex.merge(changed) { $1 }
+                conversations = list
+                return
+            }
+        }
         var index = reset ? [:] : conversationIndex
         for id in removed { index.removeValue(forKey: id) }
         for row in rows { index[row.id] = row }
-        guard reset || index != conversationIndex else { return }
         conversationIndex = index
         let sorted = index.values.sorted(by: Self.listOrder)
         if sorted != conversations { conversations = sorted }
+    }
+
+    /// `list` with the `changed` rows swapped in where they sit, when none is new or moves (same pin, date and name);
+    /// nil when the list has to be sorted again.
+    static func patched(_ list: [ConversationSummary], old: [String: ConversationSummary],
+                        changed: [String: ConversationSummary]) -> [ConversationSummary]? {
+        let stays = changed.allSatisfy { id, row in
+            old[id].map { $0.pinned == row.pinned && $0.preview?.date == row.preview?.date && $0.displayName == row.displayName } ?? false
+        }
+        guard stays else { return nil }
+        var list = list
+        for i in list.indices { if let row = changed[list[i].id] { list[i] = row } }
+        return list
     }
 
     private static func conversation(_ row: [String: Any]) -> ConversationSummary? {
