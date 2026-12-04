@@ -253,6 +253,30 @@ import Foundation
         merge(false); #expect(engine.awayFromNewest.isEmpty)
     }
 
+    /// After a send the official list keeps only its newest 15: the rows above stay on screen, and its pages that bring them back
+    /// count as pages that arrived.
+    @Test func aTrimAfterSendingKeepsTheOlderRows() {
+        let engine = ZaloEngine()
+        func msg(_ i: Int) -> [String: Any] { ["id": "\(i)", "date": NSNumber(value: 1_000_000 + i * 1000), "kind": ["type": "text"]] }
+        func merge(_ m: [[String: Any]], removed: [String] = [], reset: Bool = false, grew: Bool = false) {
+            engine.handleChat(state: ["chat": ["convId": "c1", "messages": m, "removed": removed, "reset": reset, "grew": grew]])
+        }
+        func ids() -> [String] { engine.messages["c1"]?.map(\.id) ?? [] }
+        merge((1...60).map(msg), reset: true)
+        merge([msg(61)], removed: (1...46).map(String.init))
+        #expect(ids() == (1...61).map(String.init))
+        merge((32...46).map(msg), grew: true)
+        #expect(engine.historyTicks["c1"] == 1, "a page of rows already shown")
+        merge([], removed: ["5", "7"])
+        #expect(!ids().contains("5") && !ids().contains("7") && ids().count == 59, "deleted")
+        merge([], removed: ["1"])
+        #expect(ids().first == "2", "one deleted")
+        merge([msg(62)], grew: true)
+        #expect(engine.historyTicks["c1"] == 1, "a new message is no page")
+        engine.handleChat(state: ["chat": ["convId": "c1", "messages": [], "removed": ["2", "3"], "away": true]])
+        #expect(ids().first == "4", "away from the newest the list is a window: no gap left in it")
+    }
+
     @Test func showingAMessageOpensItsChat() {
         let shell = ShellModel()
         shell.destination = .friends

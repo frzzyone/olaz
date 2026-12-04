@@ -156,7 +156,10 @@ extension ZaloEngine {
         let removed = Set(chat["removed"] as? [String] ?? [])
         let reset = chat["reset"] as? Bool ?? false
         var list = reset ? [] : (messages[convId] ?? [])
-        if !removed.isEmpty { list.removeAll { removed.contains($0.id) } }
+        // After a send the official list keeps only its newest 15: dropping the oldest rows would move what is on screen.
+        // ponytail: deleting the 2+ oldest loaded messages at once looks the same, and they stay until the chat is opened again.
+        let trimmed = !(chat["away"] as? Bool ?? awayFromNewest.contains(convId)) && removed.count > 1 && removed.count < list.count && list.prefix(removed.count).allSatisfy { removed.contains($0.id) }
+        if !removed.isEmpty, !trimmed { list.removeAll { removed.contains($0.id) } }
         var index = list.enumerated().reduce(into: [String: Int]()) { $0[$1.element.id] = $1.offset }
         var needsSort = reset
         for message in incoming {
@@ -178,10 +181,12 @@ extension ZaloEngine {
             if away { awayFromNewest.insert(convId) } else { awayFromNewest.remove(convId) }
         }
         EngineLog.shared.write("chat merge reset=\(reset) in=\(incoming.count) removed=\(removed.count) total=\(list.count) hasMore=\(chat["hasMore"] ?? "-")")
-        if messages[convId] != list { messages[convId] = list }
+        let same = messages[convId] == list
+        if !same { messages[convId] = list }
         notePollMessages(incoming)
         if let hasMore = chat["hasMore"] as? Bool, hasMoreHistory[convId] != hasMore { hasMoreHistory[convId] = hasMore }
-        if chat["grew"] as? Bool == true { historyTicks[convId, default: 0] += 1 }
+        // An older page that shows nothing new: hidden cards, or rows kept after a trim.
+        if chat["grew"] as? Bool == true, same { historyTicks[convId, default: 0] += 1 }
         if typing[convId] != nil, let newest = incoming.last, !newest.isMine, newest.date > Date().addingTimeInterval(-5) {
             clearTyping(convId)
         }
