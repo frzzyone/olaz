@@ -95,7 +95,7 @@ actor MediaLoader {
     static let stalePartAge: TimeInterval = 600
 
     init(cacheDirectory: URL? = nil, resolver: DoHResolver = DoHResolver(), maxConcurrentDownloads: Int = 6,
-         filesCacheLimit: Int = MediaLoader.defaultFilesCacheLimit, fingerprint: FingerprintProxy? = nil) {
+         filesCacheLimit: Int = MediaLoader.defaultFilesCacheLimit, fingerprint: FingerprintProxy? = nil, urlCache: URLCache? = nil) {
         fingerprintOverride = fingerprint
         self.filesCacheLimit = filesCacheLimit
         if let cacheDirectory {
@@ -108,7 +108,7 @@ actor MediaLoader {
             .urls(for: .cachesDirectory, in: .userDomainMask).first!
             .appendingPathComponent("Olaz/media", isDirectory: true)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        urlCache = URLCache(memoryCapacity: 32 << 20, diskCapacity: 400 << 20, directory: directory)
+        self.urlCache = urlCache ?? URLCache(memoryCapacity: 32 << 20, diskCapacity: 400 << 20, directory: directory)
         let config = URLSessionConfiguration.default
         config.urlCache = nil                       // we manage `urlCache` explicitly (DoH path shares it)
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
@@ -356,9 +356,10 @@ actor MediaLoader {
             }.value
         }
         guard let url = Self.normalized(url) else { throw LoadError.badURL }
-        if let cached = urlCache.cachedResponse(for: URLRequest(url: url)) { return cached.data }
-        return try await join(key: "d:" + url.absoluteString) { [self] in
-            try await self.withSlot {
+        return try await join(key: "d:" + url.absoluteString) { [self, urlCache] in
+            // Off the actor: a slow disk read must not hold up every other load.
+            if let cached = urlCache.cachedResponse(for: URLRequest(url: url)) { return cached.data }
+            return try await self.withSlot {
                 try await Self.withDeadline(deadline) {
                     let fetched = try await self.download(url, redirectsLeft: 3)
                     if fetched.framed, fetched.finalURL != url {
