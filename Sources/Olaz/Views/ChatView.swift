@@ -571,7 +571,8 @@ struct MessageList: View {
                 if let row = frames.place(in: Set(msgs.map(\.id))),
                    let anchor = ChatHistory.anchor(y: row.frame.minY, height: row.frame.height, visible: frames.visible) {
                     proxy.scrollTo(row.id, anchor: anchor)
-                    frames.pin = (row.id, row.frame.minY, Date.now.addingTimeInterval(0.6))
+                    // Not at the newest: the bottom keeps its place there (on macOS 27 the pin then moved it by a few points).
+                    if !nearBottom { frames.pin = (row.id, row.frame.minY, Date.now.addingTimeInterval(0.6)) }
                     checkPlace(row.id, row.frame.minY)
                 } else {
                     EngineLog.shared.write("chat older shown without a row on screen: kept by \(topId == nil ? "the old first message" : "the top row"); \(frames.described), moving \(moving)")
