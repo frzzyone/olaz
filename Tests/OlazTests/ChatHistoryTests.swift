@@ -282,7 +282,8 @@ private enum Fixture {
         try #require(host.frames.content > host.frames.visible + 120)
         let now = host.onScreen
         let shifts = before.compactMap { id, y in now[id].map { $0 - y } }
-        #expect(shifts.count == before.count && (shifts.map(abs).max() ?? 999) < 2, "\(shifts.map { Int($0) }) of \(before.count); before \(before.values.sorted().map { Int($0) }) now \(now.filter { before[$0.key] != nil }.values.sorted().map { Int($0) }) visible \(Int(host.frames.visible)) top \(Int(host.frames.top)) fromBottom \(Int(host.frames.fromBottom))")
+        // Up to a day separator or a sender's name that moves with older messages above (time zones differ); the jump was 57 to 273.
+        #expect(shifts.count == before.count && (shifts.map(abs).max() ?? 999) < 20, "\(shifts.map { Int($0) }) of \(before.count); before \(before.values.sorted().map { Int($0) }) now \(now.filter { before[$0.key] != nil }.values.sorted().map { Int($0) }) visible \(Int(host.frames.visible)) top \(Int(host.frames.top)) fromBottom \(Int(host.frames.fromBottom))")
     }
 
     @Test func pagesStopWhenNobodyScrolls() async {
