@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import SwiftUI
 @testable import Olaz
 
 @Suite @MainActor struct ConversationActionTests {
@@ -699,5 +700,16 @@ import JavaScriptCore
         #expect(h.number("asked") == 0)
         h.ctx.evaluateScript("window.__zaloConvActions = { hiddenKnown: function () { return true; } }")
         #expect(listed()?["error"] == nil && h.number("asked") == 1 && h.failures.isEmpty)
+    }
+}
+
+@Suite struct ReadWhileAwayTests {
+    /// A message in the open chat is not read while another app is in front (the window still counts as `.active`).
+    @Test func readOnlyWhenOlazIsInFront() {
+        #expect(ChatView.mayMarkRead(scene: .active, appActive: true, open: true, away: false))
+        #expect(!ChatView.mayMarkRead(scene: .active, appActive: false, open: true, away: false))
+        #expect(!ChatView.mayMarkRead(scene: .background, appActive: true, open: true, away: false))
+        #expect(!ChatView.mayMarkRead(scene: .active, appActive: true, open: false, away: false))
+        #expect(!ChatView.mayMarkRead(scene: .active, appActive: true, open: true, away: true))
     }
 }
