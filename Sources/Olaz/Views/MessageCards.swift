@@ -68,7 +68,8 @@ struct ContactCardView: View {
             .buttonStyle(.plain)
             .disabled(card.uid.isEmpty)
             .help(card.uid.isEmpty ? "" : "Xem trang cá nhân")
-            if !card.uid.isEmpty, !isSelf {
+            // My own card is known from the profile at once (the adapter's answer comes later).
+            if !card.uid.isEmpty, !isSelf, card.uid != engine.profile?.userId {
                 Divider()
                 HStack(spacing: 0) {
                     if stateKnown, !card.isOfficialAccount {

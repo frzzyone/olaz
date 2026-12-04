@@ -181,6 +181,7 @@ enum PollSheetMode: Identifiable {
 /// Used when the message carries no poll id (nothing to read): just the question.
 private struct PollFallbackCard: View {
     let question: String
+    var minHeight: CGFloat = 0
 
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
@@ -189,6 +190,7 @@ private struct PollFallbackCard: View {
         }
         .padding(12)
         .frame(width: 280, alignment: .leading)
+        .frame(minHeight: minHeight, alignment: .top)
         .modifier(PollChrome())
         .accessibilityElement(children: .combine)
     }
@@ -212,7 +214,8 @@ private struct PollDetailCard: View {
                     Button("Thử lại") { engine.retryPoll(poll.pollId, in: conversationId) }.controlSize(.small)
                 }
             } else {
-                PollFallbackCard(question: poll.question).overlay(alignment: .bottomTrailing) { ProgressView().controlSize(.mini).padding(8) }
+                // As tall as the smallest card the details make (a one-line question, two options): the card only grows when they come.
+                PollFallbackCard(question: poll.question, minHeight: 158).overlay(alignment: .bottomTrailing) { ProgressView().controlSize(.mini).padding(8) }
             }
         }
         .task(id: poll.pollId) {
