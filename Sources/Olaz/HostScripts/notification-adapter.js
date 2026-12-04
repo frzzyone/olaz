@@ -250,7 +250,77 @@
     activity() { try { document.dispatchEvent(new Event('touchstart')); } catch {} },
   };
 
-  const t = setInterval(() => { try { publish(false); } catch (e) { diag('publish failed: ' + errName(e)); } }, 1500);
+  // ---------------------------------------------------------------------------------------------
+  // 4. Why a message was or was not notified (log only: flags, never ids or text)
+  // ---------------------------------------------------------------------------------------------
+  // The official decision is `_notifyNewMessage(messages, conversation)` on the main layout component: notifications on and
+  // granted, then muted (urgent / reminder / mention rules), then app lock, then "not while active" (FocusDetector). It is
+  // not exported, so it is found in the React tree and wrapped on its prototype.
+  let created = 0, hooked = false, hookTries = 0;
+  const countCreates = () => {
+    for (const name of ['createNotifyForMessages', 'createNotify']) {
+      const fn = S.notifier && S.notifier[name];
+      if (typeof fn !== 'function' || fn.__olaz) continue;
+      const wrapped = function (...args) { created++; return fn.apply(this, args); };
+      wrapped.__olaz = true;
+      S.notifier[name] = wrapped;
+    }
+  };
+  const decider = () => {
+    let root = null;
+    for (const el of document.querySelectorAll('body > *, body > * > *')) {
+      const c = el._reactRootContainer;
+      if (c) { root = (c._internalRoot || c).current; break; }
+      const key = Object.keys(el).find((k) => k.startsWith('__reactContainer$'));
+      if (key) { root = el[key]; break; }
+    }
+    const stack = [root];
+    for (let n = 0; stack.length && n < 200000; n++) {
+      const f = stack.pop();
+      if (!f) continue;
+      const s = f.stateNode;
+      if (s && typeof s._notifyNewMessage === 'function') return s;
+      if (f.sibling) stack.push(f.sibling);
+      if (f.child) stack.push(f.child);
+    }
+    return null;
+  };
+  const flag = (fn) => { try { return fn() ? 1 : 0; } catch { return '?'; } };
+  const hookDecision = () => {
+    if (hooked || hookTries > 80 || !resolve()) return;
+    hookTries++;
+    const inst = decider();
+    if (!inst) { if (hookTries > 80) diag('decision hook: not found'); return; }
+    const proto = Object.getPrototypeOf(inst);
+    const original = proto._notifyNewMessage;
+    hooked = true;
+    if (original.__olaz) return;
+    countCreates();
+    const wrapped = function (messages, conversation) {
+      const before = created;
+      const result = original.apply(this, arguments);
+      const last = messages && messages[messages.length - 1];
+      const group = !!last && String(last.toUid || '').indexOf('g') === 0;
+      const convId = conversation && conversation.userId;
+      const peer = last ? (group ? last.toUid : last.fromUid) : '';
+      diag('message: ' + (group ? 'group' : '1:1')
+        + ' muted=' + flag(() => S.mute.isMuted(convId))
+        + ' on=' + flag(() => S.notifier.isEnabled())
+        + ' granted=' + flag(() => S.notifier.getPermissionNotifyLevel() === 'granted')
+        + ' active=' + flag(() => this._isActive(peer))
+        + ' lock=' + flag(() => this.props.status.isAppLock)
+        + ' → ' + (created > before ? 'shown' : 'not shown'));
+      return result;
+    };
+    wrapped.__olaz = true;
+    proto._notifyNewMessage = wrapped;
+    diag('decision hook: on');
+  };
+
+  const t = setInterval(() => {
+    try { publish(false); } catch (e) { diag('publish failed: ' + errName(e)); }
+    try { hookDecision(); } catch (e) { diag('decision hook failed: ' + errName(e)); }
+  }, 1500);
   window.addEventListener('beforeunload', () => clearInterval(t));
   post({ kind: 'ready' });
   diag('shim installed');
