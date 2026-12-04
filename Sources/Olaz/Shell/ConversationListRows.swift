@@ -75,7 +75,7 @@ struct ConversationListRow: View {
                     }
                 }
                 HStack(alignment: .top, spacing: 6) {
-                    previewLine
+                    TypingOrPreview(conversationId: conversation.id, preview: subtitle, unread: unread)
                         .font(.system(size: 12.5))
                         .lineLimit(2, reservesSpace: true)
                         .multilineTextAlignment(.leading)
@@ -92,20 +92,30 @@ struct ConversationListRow: View {
         .accessibilityElement(children: .combine)
     }
 
-    @ViewBuilder private var previewLine: some View {
-        if let who = engine.typing[conversation.id] {
-            Text("\(who) đang soạn tin…")
-                .foregroundStyle(prominence == .increased ? AnyShapeStyle(.primary) : AnyShapeStyle(.tint))
-        } else {
-            Text(subtitle).foregroundStyle(unread ? .primary : .secondary)
-        }
-    }
-
     private var subtitle: String {
         if let p = conversation.preview, !p.text.isEmpty { return (p.fromMe ? "Bạn: " : "") + p.text }
         if conversation.isGroup, conversation.members > 0 { return "\(conversation.members) thành viên" }
         if isSelf { return "Lưu trữ và truy cập nhanh những nội dung quan trọng" }
         return conversation.isGroup ? "Nhóm" : (isStranger ? "Chưa là bạn" : "Bạn bè")
+    }
+}
+
+/// The row's second line, or who is typing. On its own: `engine.typing` changes with every chat's typing, which then redraws
+/// only these lines and not the rows.
+private struct TypingOrPreview: View {
+    let conversationId: String
+    let preview: String
+    let unread: Bool
+    @Environment(ZaloEngine.self) private var engine
+    @Environment(\.backgroundProminence) private var prominence
+
+    var body: some View {
+        if let who = engine.typing[conversationId] {
+            Text("\(who) đang soạn tin…")
+                .foregroundStyle(prominence == .increased ? AnyShapeStyle(.primary) : AnyShapeStyle(.tint))
+        } else {
+            Text(preview).foregroundStyle(unread ? .primary : .secondary)
+        }
     }
 }
 

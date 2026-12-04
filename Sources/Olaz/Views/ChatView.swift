@@ -70,7 +70,6 @@ struct ChatView: View {
                 draft: $draft,
                 mentions: $draftMentions,
                 replyTo: $replyTo,
-                typingName: engine.typing[id],
                 focusTick: focusTick,
                 send: send,
                 sendLike: {
@@ -82,7 +81,8 @@ struct ChatView: View {
                         case .unconfirmed: CardActionCenter.shared.show(CardActionOutcome.noAnswerText, in: id)
                         }
                     }
-                })
+                },
+                keep: { [drafts] now in drafts?.keep(now, for: id) })
         }
         .alert(notice == .unconfirmed ? "Chưa xác nhận được tin nhắn" : "Chưa gửi được tin nhắn", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
             Button("OK", role: .cancel) {}
@@ -99,7 +99,7 @@ struct ChatView: View {
             // fixed ideal width, so the header is capped at what the column leaves beside the buttons, or a long name would push
             // them into the overflow menu; the name truncates instead.
             ToolbarItem(placement: .primaryAction) {
-                header(subtitle: subtitle(last: loaded?.last))
+                ChatHeader(conversation: conversation, e2ee: loaded?.last?.isE2EE == true)
                     .frame(maxWidth: max(0, columnWidth - Self.toolbarButtonsRoom), alignment: .leading)
             }
             .sharedBackgroundVisibility(.hidden)
@@ -128,7 +128,6 @@ struct ChatView: View {
             restoreFailedDraft()
             markReadIfNeeded(last: loaded?.last, newIncomingOnly: false)
         }
-        .onChange(of: ComposerDraft(text: draft, mentions: draftMentions, replyTo: replyTo)) { _, now in drafts?.keep(now, for: id) }
         .onChange(of: shell.showInChat, initial: true) { _, _ in takeShowRequest() }
         .onChange(of: loaded == nil) { _, _ in takeShowRequest() }
         .onChange(of: engine.failedDrafts.revision) { _, _ in restoreFailedDraft() }
@@ -149,36 +148,6 @@ struct ChatView: View {
 
     /// Toolbar room kept free of the header: the call buttons, the info button and the "⋯" menu with their spacing.
     private static let toolbarButtonsRoom: CGFloat = 230
-
-    /// Avatar, name and subtitle: the first toolbar item of the chat column.
-    private func header(subtitle: String) -> some View {
-        HStack(spacing: 10) {
-            RemoteAvatar(url: conversation.avatar, name: conversation.displayName, size: 30)
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 5) {
-                    Text(conversation.displayName)
-                        .font(.system(size: 14, weight: .semibold))
-                        .lineLimit(1)
-                    MutedBell(conversationId: id, size: 11)
-                }
-                if !subtitle.isEmpty {
-                    Text(subtitle)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(engine.typing[id] != nil ? AnyShapeStyle(TintShapeStyle()) : AnyShapeStyle(HierarchicalShapeStyle.secondary))
-                        .lineLimit(1)
-                }
-            }
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isHeader)
-    }
-
-    private func subtitle(last: ChatMessage?) -> String {
-        if let name = engine.typing[id] { return "\(name) đang soạn tin…" }
-        if conversation.isGroup, conversation.members > 0 { return "\(conversation.members) thành viên" }
-        if last?.isE2EE == true { return "Mã hóa đầu cuối" }
-        return ""
-    }
 
     /// Marks read only when there is something unread: `unread > 0`, or an incoming
     /// last message whose id has not been marked yet. Avoids redundant server round trips.
@@ -742,5 +711,44 @@ private struct DaySeparator: View {
         .padding(.top, 14).padding(.bottom, 6)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// Avatar, name and subtitle: the first toolbar item of the chat column. On its own, so that typing (in any chat: `engine.typing`
+/// is one dictionary) redraws only this and not the chat.
+private struct ChatHeader: View {
+    let conversation: ZaloEngine.ConversationSummary
+    let e2ee: Bool
+    @Environment(ZaloEngine.self) private var engine
+
+    var body: some View {
+        let typing = engine.typing[conversation.id]
+        HStack(spacing: 10) {
+            RemoteAvatar(url: conversation.avatar, name: conversation.displayName, size: 30)
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 5) {
+                    Text(conversation.displayName)
+                        .font(.system(size: 14, weight: .semibold))
+                        .lineLimit(1)
+                    MutedBell(conversationId: conversation.id, size: 11)
+                }
+                let subtitle = Self.subtitle(typing: typing, conversation: conversation, e2ee: e2ee)
+                if !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(typing != nil ? AnyShapeStyle(TintShapeStyle()) : AnyShapeStyle(HierarchicalShapeStyle.secondary))
+                        .lineLimit(1)
+                }
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+    }
+
+    static func subtitle(typing: String?, conversation: ZaloEngine.ConversationSummary, e2ee: Bool) -> String {
+        if let typing { return "\(typing) đang soạn tin…" }
+        if conversation.isGroup, conversation.members > 0 { return "\(conversation.members) thành viên" }
+        if e2ee { return "Mã hóa đầu cuối" }
+        return ""
     }
 }

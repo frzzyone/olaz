@@ -130,18 +130,20 @@ struct RemoteImage<Placeholder: View>: View {
             image = cached; isAnimated = true
             return
         }
+        var shown = false
         if let cached = MediaLoader.cachedImage(for: url, maxPixelSize: maxPixelSize) {
             image = cached; isAnimated = false           // frame 0 now; may upgrade to animation below
+            shown = true
             if !tryAnimated { return }
-        } else {
-            image = nil; isAnimated = false
         }
+        // Otherwise what is shown stays until the new one is decoded: mostly the same picture (a kept copy replacing the CDN
+        // link), and a blank in between is a flash.
         if tryAnimated {
             if let anim = await MediaLoader.shared.animatedImage(for: url), !Task.isCancelled {
                 withAnimation(.easeOut(duration: 0.18)) { image = anim.image; isAnimated = true }
                 return
             }
-            if image != nil { return }
+            if shown { return }
         }
         let loaded = resolver != nil && resolverFirst ? nil : await MediaLoader.shared.image(for: url, maxPixelSize: maxPixelSize, cache: cachesDecoded)
         guard !Task.isCancelled else { return }
@@ -149,6 +151,7 @@ struct RemoteImage<Placeholder: View>: View {
             withAnimation(.easeOut(duration: 0.18)) { image = loaded.image; isAnimated = false }
             return
         }
+        image = nil; isAnimated = false
         guard failureContent != nil || resolver != nil else { return }
         // The CDN link is dead: let the official loader find another source, else report why.
         var reason = MediaFailure.unavailable
@@ -217,8 +220,12 @@ struct RemoteAvatar: View {
     let name: String
     var size: CGFloat = 40
 
+    /// One decoded size for every small avatar (list rows, the chat header, members): the one just clicked in the list is
+    /// already in memory for the header, instead of initials while it decodes again.
+    static func pixels(_ size: CGFloat) -> CGFloat { size <= 54 ? 160 : size * 3 }
+
     var body: some View {
-        RemoteImage(url: url, contentMode: .fill, maxPixelSize: max(96, size * 3)) {
+        RemoteImage(url: url, contentMode: .fill, maxPixelSize: Self.pixels(size)) {
             ZStack {
                 Circle().fill(.tint.opacity(0.18))
                 Text(nameInitials(name))
