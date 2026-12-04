@@ -968,12 +968,12 @@
     }
     const removed = [...track.sigs.keys()].filter((k) => !next.has(k));
     track.sigs = next;
-    // Official messages that map to nothing (hidden cards) still count as growth: Swift must learn that an older page arrived.
+    // More official messages: Swift counts it as a page when its list did not change (hidden cards, rows it kept after a trim).
     const grew = messages.length > (track.lastRaw || 0);
     track.lastRaw = messages.length;
     if (!changed.length && !removed.length && hasMore === track.lastHasMore && away === track.lastAway && !grew) return;
     track.lastHasMore = hasMore; track.lastAway = away;
-    post({ page: 'main', chat: { convId: id, messages: changed, removed, hasMore, away, reset: false, grew: grew && !changed.length && !removed.length } });
+    post({ page: 'main', chat: { convId: id, messages: changed, removed, hasMore, away, reset: false, grew } });
   };
 
   let subscribed = false;

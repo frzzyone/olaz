@@ -9,7 +9,7 @@ import AppKit
 //
 // JS → Swift (`zstate` message handler):
 //   {page:'main', chat:{convId, messages:[ChatMessageJSON], removed:[id], hasMore:Bool, reset:Bool}}
-//     grew=true: older raw messages arrived that are all hidden cards (nothing else changed) → `ZaloEngine.historyTicks`.
+//     grew=true: more raw messages; when the Swift list stays the same (hidden cards, rows kept after a trim) → `ZaloEngine.historyTicks`.
 //     reset=true: `messages` is the full list; otherwise only added/changed messages (merge by id) + `removed` ids.
 //     Own messages are keyed by `cliMsgId` (stable pending → sent); others by server `msgId`.
 //   {page:'main', typing:{convId, name}}
