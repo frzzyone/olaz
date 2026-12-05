@@ -393,6 +393,12 @@ private struct MediaViewerContent: View {
             .labelStyle(.iconOnly)
             .buttonStyle(.glass)
             .help(ShowInChat.title)
+            if let message = engine.messages[item.conversationId]?.first(where: { $0.id == item.messageId }), !message.menu.isProtected {
+                Button { engine.saveMedia(message) } label: { Label("Lưu về máy…", systemImage: "square.and.arrow.down") }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.glass)
+                    .help("Lưu về máy…")
+            }
             if item.isPhoto { ZoomControls(zoom: state.zoom) }
         }
         .padding(.leading, state.titlebar.leading)

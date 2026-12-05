@@ -389,6 +389,9 @@ struct MessageRow: View {
                 if case .photo = message.kind {
                     Button("Copy hình ảnh", systemImage: "photo.on.rectangle") { engine.copyPhoto(message) }
                 }
+                if ZaloEngine.isSavable(message.kind) {
+                    Button("Lưu về máy…", systemImage: "square.and.arrow.down") { engine.saveMedia(message) }
+                }
                 if let caption = message.caption {
                     Button("Copy chú thích", systemImage: "text.quote") { engine.copyText(caption, in: message.conversationId) }
                 }
