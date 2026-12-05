@@ -172,7 +172,7 @@ enum CloudFiles {
         }
     }
 
-    private static func stamp(_ date: Date?) -> String {
+    static func stamp(_ date: Date?) -> String {
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd HH.mm.ss"
         return f.string(from: date ?? Date())
@@ -221,15 +221,21 @@ enum CloudSaver {
     }
 
     static func save(_ file: CloudFile, item: CloudItem, window: NSWindow? = nil) async -> Outcome {
-        let container = CloudContainer(fileAt: file.url)
-        let output = CloudFiles.outputName(item: item, container: container)
+        let output = CloudFiles.outputName(item: item, container: CloudContainer(fileAt: file.url))
+        return await save(file.url, name: output.name, ext: output.ext, photo: item.kind == .photo, window: window)
+    }
+
+    /// `ext` nil: the one the content has. A photo in a format other apps may not open (JPEG XL) can be converted.
+    static func save(_ source: URL, name: String, ext: String?, photo: Bool, window: NSWindow? = nil) async -> Outcome {
+        let container = CloudContainer(fileAt: source)
+        let output = (name: name, ext: ext ?? container.fileExtension)
         let panel = NSSavePanel()
         panel.title = "Lưu về máy"
         panel.prompt = "Lưu"
         panel.canCreateDirectories = true
         panel.isExtensionHidden = false
         var picker: FormatPicker?
-        let convertible = item.kind == .photo && container != .jpeg && container != .png && container != .gif
+        let convertible = photo && container != .jpeg && container != .png && container != .gif
         if convertible {
             let original = container.fileExtension ?? "jxl"
             let fp = FormatPicker(options: [("JPEG (khuyên dùng)", .jpeg, "jpg"), ("PNG", .png, "png"), ("Giữ nguyên định dạng gốc", nil, original)])
@@ -251,7 +257,6 @@ enum CloudSaver {
             else { continuation.resume(returning: panel.runModal()) }
         }
         guard response == .OK, let target = panel.url else { return .cancelled }
-        let source = file.url
         let chosen = picker?.selected
         let error: String? = await Task.detached(priority: .userInitiated) {
             let fm = FileManager.default

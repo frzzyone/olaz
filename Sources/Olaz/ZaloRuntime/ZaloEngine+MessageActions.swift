@@ -183,6 +183,56 @@ extension ZaloEngine {
         }
     }
 
+    // MARK: Lưu về máy
+
+    /// Photos, videos, GIFs and files: saved where the user picks, unless the chat blocks sharing ("Chặn chia sẻ").
+    static func isSavable(_ kind: ChatMessage.Kind) -> Bool {
+        switch kind { case .photo, .video, .gif, .file: true; default: false }
+    }
+
+    func saveMedia(_ message: ChatMessage) {
+        let conversation = message.conversationId
+        Task {
+            guard await copyAllowed(in: conversation) else { return }
+            guard let file = await savableFile(message) else {
+                CardActionCenter.shared.show("Không tải được tệp để lưu. Hãy thử lại.", in: conversation)
+                return
+            }
+            let stamp = CloudFiles.stamp(message.date)
+            let name: (String, String?) = switch message.kind {
+            case .file(let title, _, _):
+                ((title as NSString).deletingPathExtension.isEmpty ? "Tệp \(stamp)" : (title as NSString).deletingPathExtension,
+                 (title as NSString).pathExtension.isEmpty ? nil : (title as NSString).pathExtension)
+            case .video: ("Video \(stamp)", nil)
+            case .gif: ("GIF \(stamp)", nil)
+            default: ("Ảnh \(stamp)", nil)
+            }
+            var photo = false
+            if case .photo = message.kind { photo = true }
+            if case .failed(let text) = await CloudSaver.save(file, name: name.0, ext: name.1, photo: photo) {
+                CardActionCenter.shared.show(text, in: conversation)
+            }
+        }
+    }
+
+    /// A copy on this Mac: the kept / rescued one or the official download, else the CDN link (not for end-to-end encrypted media).
+    private func savableFile(_ message: ChatMessage) async -> URL? {
+        let remote: URL?, kind: MediaKind?
+        switch message.kind {
+        case .photo(let url, _, _): (remote, kind) = (url, .photo)
+        case .video(_, _, let url): (remote, kind) = (url, .video)
+        case .gif(let url, _, _): (remote, kind) = (url, nil)
+        case .file(_, _, let url):
+            if let local = localMedia.file(message.conversationId, message.id, .file) { return local }
+            (remote, kind) = (url, nil)
+        default: return nil
+        }
+        if let kind, case .file(let file) = await resolveMedia(conversationId: message.conversationId, messageId: message.id, kind: kind),
+           MediaLoader.isAllowedLocalFile(file) { return file }
+        guard !message.isE2EE, let remote, remote.scheme == "https" else { return nil }
+        return try? await MediaLoader.shared.localFile(for: remote)
+    }
+
     func copyAllowed(in conversationId: String) async -> Bool {
         let answer = await raceTimeout(5) { [self] in JSBox(value: await evaluateActions("isProtected", [conversationId])) }
         // Only an explicit "not protected" allows the copy: no answer, a timeout or a reload must not get around it.
