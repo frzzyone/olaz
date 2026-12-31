@@ -163,7 +163,7 @@ struct ChatComposer: View {
                 handle: handle, mentionsEnabled: isGroup,
                 onMentionQuery: { query = $0 },
                 onSuggestionKey: suggestionKey,
-                onSend: send)
+                onSend: submit)
                 .frame(height: textHeight)
                 .overlay(alignment: .topLeading) {
                     if draft.isEmpty {
@@ -210,7 +210,7 @@ struct ChatComposer: View {
                 .help("Gửi biểu tượng thích")
                 .accessibilityLabel("Gửi biểu tượng thích")
             } else {
-                Button(action: send) {
+                Button(action: submit) {
                     Image(systemName: "arrow.up").font(.system(size: 15, weight: .bold)).foregroundStyle(.white)
                         .frame(width: 36, height: 36).contentShape(Circle())
                 }
@@ -222,6 +222,12 @@ struct ChatComposer: View {
             }
         }
         .animation(.bouncy(duration: 0.3), value: isEmpty)
+    }
+
+    private func submit() {
+        guard !isEmpty else { return }
+        send()
+        handle.clear()
     }
 
     // MARK: Attachments, reminder
@@ -317,6 +323,7 @@ struct ChatComposer: View {
         let session = engine.failedDrafts.saved
         draft = ""
         mentions = []
+        handle.clear()
         Task {
             let outcome = await engine.sendSticker(sticker, in: target, source: .suggestion, typed: taken.typed, index: index)
             sendingSuggestion = nil
@@ -434,6 +441,19 @@ private struct MentionSuggestions: View {
 final class ComposerHandle {
     weak var textView: NSTextView?
 
+    /// Empties the field together with the draft. Left to the next `updateNSView`, a text change that comes first would put the sent text
+    /// back into the draft.
+    func clear() {
+        guard let tv = textView else { return }
+        if tv.hasMarkedText() { tv.inputContext?.discardMarkedText() }
+        let coordinator = tv.delegate as? ComposerTextView.Coordinator
+        coordinator?.pending = nil
+        coordinator?.known = ""
+        ComposerTextView.setContent(tv, text: "", mentions: [])
+        tv.undoManager?.removeAllActions()
+        coordinator?.refreshQuery(tv)
+    }
+
     func insertMention(_ candidate: MentionCandidate, replacing range: NSRange) {
         guard let tv = textView, let storage = tv.textStorage,
               NSMaxRange(range) <= storage.length,
@@ -527,6 +547,7 @@ struct ComposerTextView: NSViewRepresentable {
         tv.textContainer?.widthTracksTextView = true
         tv.setAccessibilityLabel("Nhập tin nhắn")
         Self.setContent(tv, text: text, mentions: mentions)
+        context.coordinator.known = text
         context.coordinator.parent.handle?.textView = tv
         tv.onWidthChange = { [weak coordinator = context.coordinator, weak tv] in
             guard let tv else { return }
@@ -550,10 +571,15 @@ struct ComposerTextView: NSViewRepresentable {
         guard let tv = scroll.documentView as? NSTextView else { return }
         handle?.textView = tv
         if tv.string != text, tv.hasMarkedText() {
-            // IME composition in progress: keep the external text until it is committed (`textDidChange`).
-            context.coordinator.deferExternal(base: tv.string, text: text, mentions: mentions)
+            // IME composition in progress: keep the external text until it is committed (`textDidChange`). The draft lacks the composition,
+            // so a mere redraw differs too: that is not external text, and must not replace what is being typed.
+            if text != context.coordinator.known {
+                context.coordinator.deferExternal(base: context.coordinator.known, text: text, mentions: mentions)
+                context.coordinator.known = text
+            }
         } else if tv.string != text {
             context.coordinator.pending = nil
+            context.coordinator.known = text
             Self.setContent(tv, text: text, mentions: mentions)
             tv.undoManager?.removeAllActions()
             DispatchQueue.main.async { [weak coordinator = context.coordinator, weak tv] in
@@ -575,8 +601,10 @@ struct ComposerTextView: NSViewRepresentable {
         private var expandingMention = false
         init(_ parent: ComposerTextView) { self.parent = parent }
 
-        /// Text set from outside (restored draft) while composing: `base` is what the field held then.
+        /// Text set from outside (restored draft) while composing: `base` is the draft before it, without the composition.
         var pending: (base: String, text: String, mentions: [Mention])?
+        /// The draft as the field last published or took it.
+        var known = ""
 
         func deferExternal(base: String, text: String, mentions: [Mention]) {
             pending = (pending?.base ?? base, text, mentions)
@@ -606,6 +634,7 @@ struct ComposerTextView: NSViewRepresentable {
                 applyPending(tv)
             }
             sanitizeTokens(tv)
+            known = tv.string
             if parent.text != tv.string { parent.text = tv.string }
             syncMentions(tv)
             refreshQuery(tv)

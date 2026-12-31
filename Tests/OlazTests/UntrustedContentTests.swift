@@ -195,6 +195,32 @@ import SwiftUI
         #expect(f.view.string == "x nhé")
     }
 
+    /// The send button during a composition: nothing of it, or of a text waiting for its end, comes back.
+    @Test func clearingEndsAComposition() {
+        let f = field("chào ", [])
+        let handle = ComposerHandle(), none = NSRange(location: NSNotFound, length: 0)
+        handle.textView = f.view
+        f.view.setMarkedText("An", selectedRange: NSRange(location: 2, length: 0), replacementRange: none)
+        f.coordinator.deferExternal(base: f.view.string, text: "cũ", mentions: [])
+        handle.clear()
+        #expect(f.view.string == "" && !f.view.hasMarkedText())
+        f.view.insertText("b", replacementRange: none)
+        #expect(f.view.string == "b")
+    }
+
+    @Test func clearingClosesTheMentionList() {
+        let f = field("", [])
+        var query: MentionQuery?
+        f.coordinator.parent.mentionsEnabled = true
+        f.coordinator.parent.onMentionQuery = { query = $0 }
+        let handle = ComposerHandle()
+        handle.textView = f.view
+        f.view.insertText("@A", replacementRange: NSRange(location: NSNotFound, length: 0))
+        #expect(query?.text == "A")
+        handle.clear()
+        #expect(query == nil)
+    }
+
     @Test func aRangeOverTwoMentionsRemovesBoth() {
         let f = field("@An@Binh z", [Mention(uid: "1", pos: 0, len: 3), Mention(uid: "2", pos: 3, len: 5)])
         f.view.setSelectedRange(NSRange(location: 2, length: 3))

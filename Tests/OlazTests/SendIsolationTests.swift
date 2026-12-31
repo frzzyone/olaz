@@ -237,6 +237,46 @@ import SwiftUI
         func type(_ text: String) async { field?.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0)); await settle() }
     }
 
+    /// Return, then the next key or an inline prediction (marked text) before SwiftUI redraws: only the new text is in the box, and the sent
+    /// text is not a draft again.
+    @Test(arguments: [false, true]) func returnEmptiesTheBoxBeforeTheNextKey(marked: Bool) async throws {
+        let host = Host(), none = NSRange(location: NSNotFound, length: 0)
+        await host.settle()
+        await host.type("chào")
+        let field = try #require(host.field), kept = host.engine.failedDrafts.saved
+        field.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        if marked {
+            field.setMarkedText("b", selectedRange: NSRange(location: 1, length: 0), replacementRange: none)
+        } else {
+            field.insertText("b", replacementRange: none)
+        }
+        host.engine.resetDrafts()   // no client here: the send fails, and its text must not come back into this test
+        await host.settle()
+        #expect(field.string == "b")
+        #expect(kept.draft(for: "c1")?.text.contains("chào") != true)
+        field.insertText("bạn", replacementRange: marked ? none : NSRange(location: 0, length: 1))
+        await host.settle()
+        #expect(field.string == "bạn" && kept.draft(for: "c1")?.text == "bạn")
+    }
+
+    /// A redraw of the composer in the middle of a composition keeps the word; a text given back meanwhile goes after it.
+    @Test(arguments: [false, true]) func aRedrawKeepsTheComposition(givenBack: Bool) async throws {
+        let host = Host(), none = NSRange(location: NSNotFound, length: 0)
+        await host.settle()
+        await host.type("xin ")
+        let field = try #require(host.field)
+        field.setMarkedText("ch", selectedRange: NSRange(location: 2, length: 0), replacementRange: none)
+        if givenBack {
+            host.engine.failedDrafts.stash(ComposerDraft(text: "cũ"), for: "c1", silent: true)
+        } else {
+            host.engine.resetDrafts()   // any change the pane observes
+        }
+        await host.settle()
+        field.insertText("chào", replacementRange: none)
+        await host.settle()
+        #expect(field.string == (givenBack ? "xin chào\ncũ" : "xin chào"))
+    }
+
     @Test func draftsSurviveSwitching() async throws {
         let host = Host()
         await host.settle()
