@@ -663,6 +663,13 @@ struct MessageList: View {
                 proxy.scrollTo(target, anchor: anchor)
                 try? await Task.sleep(for: .milliseconds(60))
                 if frames.ids.contains(target) { close += 1 }
+                // macOS 27.3 lays out no row at all when the new list's place is about where the old one's was: the chat stayed blank.
+                // Coming from its other end, it does.
+                if frames.ids.isEmpty, !moving, let first = engine.messages[id]?.first?.id {
+                    frames.shownAt = .now
+                    proxy.scrollTo(first, anchor: .top)
+                    try? await Task.sleep(for: .milliseconds(30))
+                }
             }
         }
     }

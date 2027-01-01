@@ -435,6 +435,16 @@ private enum Fixture {
         }
     }
 
+    /// Near the end of the new list, about where the old one was: macOS 27.3 left the chat blank.
+    @Test(arguments: [-982, -985, -992]) func aJumpNearTheEndIsNotBlank(n: Int) async {
+        let host = Host()
+        await host.settle(600)
+        away(host)
+        host.outside.jump = JumpTarget(id: "m\(n)", animated: false)
+        await host.settle(900)
+        #expect(host.onScreen["m\(n)"] != nil && host.onScreen.count > 1, "\(host.onScreen)")
+    }
+
     /// The answer can be there before the messages are.
     @Test func theMessageMayArriveAfterTheJump() async throws {
         let host = Host()
