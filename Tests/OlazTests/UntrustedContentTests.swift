@@ -92,7 +92,9 @@ import SwiftUI
     }
 
     @Test func bareDomainsAndMentions() throws {
-        #expect(links(ChatFormat.linkified("xem www.ok.example nhé", mine: true)) == ["http://www.ok.example"])
+        // The system picks the scheme: http before macOS 27.3, https since.
+        let bare = links(ChatFormat.linkified("xem www.ok.example nhé", mine: true))
+        #expect(bare == ["https://www.ok.example"] || bare == ["http://www.ok.example"])
         #expect(ChatFormat.linkAction(try #require(URL(string: "zalomention:g12"))) == .mention("g12"))
         #expect(ChatFormat.linkAction(try #require(URL(string: "zalomention:"))) == .ignore)
         // A web link without a host is not one.
